@@ -1,0 +1,21 @@
+# Rust build outputs
+/target
+
+# Node / Desktop frontend (reserved for M4+)
+node_modules/
+dist/
+apps/desktop/web/dist/
+apps/desktop/src-tauri/target/
+
+# Local databases, logs, and temporary files
+*.db
+*.sqlite
+*.sqlite3
+*.log
+.DS_Store
+Thumbs.db
+
+# Local secrets (API keys must use OS credential storage)
+.env
+.env.*
+!.env.example

@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "default_provider": "ollama",
+  "models": [
+    {
+      "id": "translategemma:4b",
+      "display_name": "TranslateGemma 4B",
+      "provider": "ollama",
+      "tier": "default_recommended",
+      "role": "日常翻译",
+      "recommended_ram_gb": 8,
+      "verified_locally": false,
+      "notes": "白皮书默认推荐日常翻译模型，需在 M0/M2 实测下载体积与双语质量。"
+    },
+    {
+      "id": "translategemma:12b",
+      "display_name": "TranslateGemma 12B",
+      "provider": "ollama",
+      "tier": "recommended",
+      "role": "高质量翻译",
+      "recommended_ram_gb": 16,
+      "verified_locally": false,
+      "notes": "白皮书推荐高质量翻译模型。"
+    },
+    {
+      "id": "translategemma:27b",
+      "display_name": "TranslateGemma 27B",
+      "provider": "ollama",
+      "tier": "optional",
+      "role": "高性能设备",
+      "recommended_ram_gb": 32,
+      "verified_locally": false,
+      "notes": "面向大显存或大统一内存设备。"
+    },
+    {
+      "id": "qwen2.5:latest",
+      "display_name": "Qwen 2.5 (7B)",
+      "provider": "ollama",
+      "tier": "optional",
+      "role": "通用语言理解与翻译",
+      "recommended_ram_gb": 8,
+      "verified_locally": false,
+      "notes": "通用多语言备选模型，本机已安装可用于基准对比。"
+    }
+  ]
+}

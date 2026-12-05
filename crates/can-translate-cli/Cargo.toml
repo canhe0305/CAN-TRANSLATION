@@ -1,0 +1,18 @@
+[package]
+name = "can-translate-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "cantranslate"
+path = "src/main.rs"
+
+[dependencies]
+can-translate-core = { path = "../can-translate-core" }
+can-translate-providers = { path = "../can-translate-providers" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
