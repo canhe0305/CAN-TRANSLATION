@@ -199,6 +199,7 @@ impl TranslationStream {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
+    LiteRt,
     Ollama,
     OpenAiCompatible,
     Anthropic,

@@ -4,6 +4,25 @@
 
 ---
 
+## LiteRtProvider（纯 Rust FFI ↔ C ABI 1.1.0）真机验收（2026-12-05）
+
+### 1. 编译与自动化测试（27/27 通过，0 warnings）
+
+- `can-translate-core` 单元测试：**13/13 通过**
+- `can-translate-core` 服务集成测试：**7/7 通过**
+- `can-translate-providers` 单元测试：**7/7 通过**（新增 `LiteRtBackend` 解析、模型参数识别、LiteRT JSON 消息构建与流式 Chunk JSON 文本提取测试）
+
+### 2. 本机 Windows 11 + RTX 4080 端到端实测（零 Python，纯 Rust `cantranslate`）
+
+| # | 验证项 | 实际结果 | 状态 |
+|---|---|---|---|
+| 1 | `cantranslate --json detect` | 自动加载 `litert-lm.dll`（`C-API 1.1.0`, `gpu`），发现 `gemma-4-E2B-it.litertlm` (`2.41 GiB`) 与 `gemma-4-E4B-it.litertlm` (`3.41 GiB`) | ✅ 通过 |
+| 2 | EN → ZH 流式翻译（`gemma-4-E2B-it.litertlm`） | `本地优先的翻译运行在 Rust 和 C++ 中，没有 Python。`（含冷加载全流程 `2614 ms`） | ✅ 通过 |
+| 3 | EN → ZH + 代码/URL 保护（`technical`） | `调用 `litert_lm_conversation_cancel_process()` 并查看 https://ai.google.dev/edge/litert-lm。`（`2647 ms`） | ✅ 通过 |
+| 4 | ZH → EN 双向翻译（`auto → en`） | 自动识别 `chinese_simplified`，输出忠实英文译文（`2810 ms`） | ✅ 通过 |
+
+---
+
 ## M1 验收报告（Translation Core · 2026-12-05）
 
 ### 1. 编译与自动化测试（23/23 通过，0 warnings）

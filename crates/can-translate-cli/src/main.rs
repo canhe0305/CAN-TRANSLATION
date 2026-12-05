@@ -4,11 +4,13 @@ use can_translate_core::{
     TranslationRequest, TranslationResult, TranslationService,
 };
 use can_translate_providers::{
-    OllamaConfig, OllamaProvider, DEFAULT_OLLAMA_ENDPOINT, OLLAMA_PROVIDER_ID,
+    LiteRtBackend, LiteRtConfig, LiteRtProvider, OllamaConfig, OllamaProvider,
+    DEFAULT_OLLAMA_ENDPOINT, LITERT_PROVIDER_ID, OLLAMA_PROVIDER_ID,
 };
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -23,6 +25,22 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
+    /// Provider to use: "litert" (built-in default) or "ollama"
+    #[arg(long, global = true, default_value = LITERT_PROVIDER_ID)]
+    provider: String,
+
+    /// Directory containing .litertlm models
+    #[arg(long, global = true, default_value = r"d:\AI CODING\litertlm-evaluation\models")]
+    models_dir: PathBuf,
+
+    /// LiteRT-LM backend: "gpu" or "cpu"
+    #[arg(long, global = true, default_value = "gpu")]
+    backend: String,
+
+    /// Optional explicit path to litert-lm.dll / liblitert-lm.dylib
+    #[arg(long, global = true)]
+    litert_lib: Option<PathBuf>,
+
     /// Override local Ollama base URL
     #[arg(long, global = true, default_value = DEFAULT_OLLAMA_ENDPOINT)]
     ollama_url: String,
@@ -33,16 +51,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Detect local Ollama service status and installed models
+    /// Detect local provider status and installed models
     Detect,
 
-    /// List available models from local Ollama
+    /// List available models for the selected provider
     Models,
 
     /// Translate text through TranslationService (supports streaming, auto-detect, protection)
     #[command(alias = "probe-translate")]
     Translate {
-        /// Model name in Ollama (e.g. "qwen2.5:latest" or "translategemma:4b")
+        /// Model name (e.g. "gemma-4-E2B-it.litertlm" or "qwen2.5:latest")
         #[arg(long)]
         model: String,
 
@@ -136,7 +154,7 @@ fn build_ollama(endpoint: &str) -> Result<Arc<OllamaProvider>, String> {
         .map_err(|e| format_error(TranslationError::from(e)))
 }
 
-async fn run_detect(provider: &OllamaProvider) -> Result<DetectReport, String> {
+async fn run_detect(provider: &Arc<dyn TranslationProvider>) -> Result<DetectReport, String> {
     let connection = provider
         .check_connection()
         .await
@@ -157,8 +175,10 @@ async fn run_detect(provider: &OllamaProvider) -> Result<DetectReport, String> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_translate(
     service: &DefaultTranslationService,
+    provider_id: String,
     model: String,
     from: String,
     to: String,
@@ -174,7 +194,7 @@ async fn run_translate(
         TranslationRequest::new(text, Language::from_code(&from), Language::from_code(&to));
     request.mode = mode;
     request.context = context;
-    request.provider_id = Some(OLLAMA_PROVIDER_ID.to_string());
+    request.provider_id = Some(provider_id);
     request.model_id = Some(model);
 
     let mut stream = service
@@ -212,18 +232,55 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     let json = cli.json;
 
-    let provider = match build_ollama(&cli.ollama_url) {
+    let Some(backend) = LiteRtBackend::from_name(&cli.backend) else {
+        return emit_result::<(), _>(
+            json,
+            "init",
+            Err(format!("不支持的 LiteRT 后端：{}", cli.backend)),
+            |_| {},
+        );
+    };
+
+    let litert_provider = Arc::new(LiteRtProvider::new(LiteRtConfig {
+        library_path: cli.litert_lib,
+        models_dir: cli.models_dir,
+        cache_dir: None,
+        backend,
+    }));
+
+    let ollama_provider = match build_ollama(&cli.ollama_url) {
         Ok(p) => p,
         Err(err) => return emit_result::<(), _>(json, "init", Err(err), |_| {}),
     };
 
     let mut registry = ProviderRegistry::new();
-    registry.register(Arc::clone(&provider) as Arc<dyn TranslationProvider>);
-    let service = DefaultTranslationService::new(Arc::new(registry), ServiceConfig::default());
+    registry.register(Arc::clone(&litert_provider) as Arc<dyn TranslationProvider>);
+    registry.register(Arc::clone(&ollama_provider) as Arc<dyn TranslationProvider>);
+
+    let active_provider: Arc<dyn TranslationProvider> = match cli.provider.as_str() {
+        LITERT_PROVIDER_ID => litert_provider,
+        OLLAMA_PROVIDER_ID => ollama_provider,
+        other => {
+            return emit_result::<(), _>(
+                json,
+                "init",
+                Err(format!("未知 Provider：{other}（支持 litert / ollama）")),
+                |_| {},
+            );
+        }
+    };
+
+    let service = DefaultTranslationService::new(
+        Arc::new(registry),
+        ServiceConfig {
+            default_provider_id: cli.provider.clone(),
+            ..ServiceConfig::default()
+        },
+    );
 
     match cli.command {
         Commands::Detect => {
-            let res = run_detect(&provider).await;
+            let res = run_detect(&active_provider).await;
             emit_result(json, "detect", res, |report| {
                 println!("Provider: {}", report.connection.provider_id);
                 println!("Endpoint: {}", report.connection.endpoint);
@@ -250,7 +307,7 @@ async fn main() -> ExitCode {
         }
         Commands::Models => {
             let res = service
-                .list_models(OLLAMA_PROVIDER_ID)
+                .list_models(&cli.provider)
                 .await
                 .map_err(format_error);
             emit_result(json, "models", res, |models| {
@@ -268,8 +325,18 @@ async fn main() -> ExitCode {
             context,
             text,
         } => {
-            let res =
-                run_translate(&service, model, from, to, mode, context, text, !json).await;
+            let res = run_translate(
+                &service,
+                cli.provider.clone(),
+                model,
+                from,
+                to,
+                mode,
+                context,
+                text,
+                !json,
+            )
+            .await;
             emit_result(json, "translate", res, |result| {
                 let detected = result
                     .detected_language

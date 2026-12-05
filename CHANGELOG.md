@@ -2,6 +2,13 @@
 
 All notable changes to CAN Translate will be documented in this file.
 
+## [0.1.0-litert-ffi] - 2026-12-05
+
+### Added
+- Implemented pure Rust `LiteRtProvider` (`crates/can-translate-providers/src/litert.rs`) over official LiteRT-LM C ABI `1.1.0` (`libloading`), supporting lazy engine caching, VRAM release on drop/model switch, async streaming callback bridging, and cooperative cancellation (`litert_lm_conversation_cancel_process`).
+- Added `ProviderKind::LiteRt` to `can-translate-core` and updated `PromptBuilder` to include an explicit user-turn translation directive for reliable small-model instruction adherence.
+- Wired `cantranslate` CLI to default to `litert` while retaining `--provider ollama`, verified live on Windows 11 + RTX 4080 with `gemma-4-E2B-it.litertlm` (27/27 workspace tests passing).
+
 ## [0.1.0-m1] - 2026-12-05
 
 ### Added

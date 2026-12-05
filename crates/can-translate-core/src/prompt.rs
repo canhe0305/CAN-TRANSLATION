@@ -70,24 +70,30 @@ pub fn build_prepared_request(
 
     let effective_context = context_override.unwrap_or_else(|| request.effective_context());
     let user_prompt = match effective_context {
-        TranslationContext::None => masked_source_text.to_string(),
+        TranslationContext::None => format!(
+            "Translate the following {source_desc} text into {target_desc} (output ONLY the translation):\n{masked_source_text}"
+        ),
         TranslationContext::UserContext(ctx) => {
             let bounded = truncate_context(&ctx, MAX_CONTEXT_CHARS);
             if bounded.is_empty() {
-                masked_source_text.to_string()
+                format!(
+                    "Translate the following {source_desc} text into {target_desc} (output ONLY the translation):\n{masked_source_text}"
+                )
             } else {
                 format!(
-                    "Background context (for disambiguation only, do NOT translate this section):\n{bounded}\n\nText to translate:\n{masked_source_text}"
+                    "Background context (for disambiguation only, do NOT translate this section):\n{bounded}\n\nTranslate the following {source_desc} text into {target_desc} (output ONLY the translation):\n{masked_source_text}"
                 )
             }
         }
         TranslationContext::PreviousText(prev) => {
             let bounded = truncate_context(&prev, MAX_CONTEXT_CHARS);
             if bounded.is_empty() {
-                masked_source_text.to_string()
+                format!(
+                    "Translate the following {source_desc} text into {target_desc} (output ONLY the translation):\n{masked_source_text}"
+                )
             } else {
                 format!(
-                    "Preceding translated context (for continuity only, do NOT repeat or translate this section):\n{bounded}\n\nText to translate:\n{masked_source_text}"
+                    "Preceding translated context (for continuity only, do NOT repeat or translate this section):\n{bounded}\n\nTranslate the following {source_desc} text into {target_desc} (output ONLY the translation):\n{masked_source_text}"
                 )
             }
         }
