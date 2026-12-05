@@ -4,6 +4,41 @@
 
 ---
 
+## M1 验收报告（Translation Core · 2026-12-05）
+
+### 1. 编译与自动化测试（23/23 通过，0 warnings）
+
+命令：`cargo test --workspace`
+
+- `can-translate-core` 单元测试（**13/13 通过**）：
+  - 语言识别（4 项）：简繁中文独立区分、日/韩/法/德/西语识别、短文本不确定安全回退、手动指定源语言强制覆盖。
+  - 文本保护器（4 项）：URL + 行内代码 + 行内公式保护与空格容错还原、围栏代码块原样保护、货币金额 `$100` 不误判为公式、纯代码段识别。
+  - 输出规范化（2 项）：去除模型偶发前缀（如 `译文：`）并保留段落换行、仅在原文非代码块时剥离外层多余代码围栏。
+  - 长文本分段（3 项）：短文本不分段、多段落无损切分与重组、超长单段按句末标点切分。
+- `can-translate-core` 服务集成测试（`tests/service_tests.rs`，**7/7 通过**）：
+  - `streams_and_restores_split_placeholders_seamlessly` — 跨 chunk 边界拆分的占位符（`[[CAN_` + `KEEP_0]]`）在流式输出中实时无缝还原。
+  - `cancels_in_flight_translation_via_service_cancel` — `service.cancel(request_id)` 即时终止流式翻译并回调底层 Provider `cancel`。
+  - `switches_providers_without_changing_core_logic` — `ProviderRegistry` 动态切换本地/云端 Provider，Core 零改动。
+  - `never_silently_falls_back_to_cloud_when_local_provider_is_missing` — 默认本地供应商缺失时拒绝静默上传至已注册云端供应商。
+  - `splits_long_text_with_previous_context_and_preserves_paragraphs` — 长文本分段调用、自动注入上一段 `PreviousText` 上下文、原样拼回 `\n\n`。
+  - `short_circuits_pure_code_blocks_without_calling_provider` — 纯代码块短路原样返回，0 次模型调用。
+  - `enforces_input_guards_and_redacts_log_summaries` — 空输入/超长输入拦截 + `RedactedLogSummary` 绝不泄露翻译正文。
+- `can-translate-providers` 单元测试（**3/3 通过**）：NDJSON 解析、空行忽略、HTTP 404 模型缺失分类。
+
+### 2. 本机 Ollama 端到端实测（经由 `DefaultTranslationService`）
+
+| # | 验证项 | 实际结果 | 状态 |
+|---|---|---|---|
+| 1 | `auto → zh-CN` (`technical`) + URL/代码/公式保护 | 本地识别 `english`；`https://ollama.com/library/translategemma`、`` `cargo test` ``、`$E = mc^2$` 全部原样保留（`3064 ms`） | ✅ 通过 |
+| 2 | `auto → en` (`faithful`) 繁体中文识别 | 本地识别 `chinese_traditional`；译文忠实完整（`278 ms`） | ✅ 通过 |
+
+### 3. 架构与依赖审查
+
+- `can-translate-core` **零 新增第三方运行时依赖**（仅 `dev-dependencies` 引入工作区已有 `serde_json`），**零 `tauri`/UI 依赖**。
+- 下一阶段进入 **M2：Ollama Provider 完整能力（模型拉取进度/取消、删除、设备资源探测）+ `cantranslate` CLI & `cantranslate mcp` 闭环**。
+
+---
+
 ## M0 技术验证报告（2026-12-05）
 
 ### 1. 本机验证环境

@@ -36,8 +36,10 @@ pub enum ErrorCode {
     InvalidOutput,
     EmptyOutput,
     EmptyInput,
+    InputTooLong,
     Cancelled,
     ProviderNotFound,
+    ModelNotSelected,
 }
 
 #[derive(Debug, Error, Clone, Serialize, Deserialize)]

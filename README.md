@@ -6,9 +6,8 @@ CAN Translate 是一款基于 Rust 核心、本地优先（Local-first）、供�
 
 ## 当前阶段
 
-- **当前里程碑**：`M0`（项目奠基、架构决策与本机 Ollama 连通性实测）
-- **已完成**：独立 Rust Workspace、核心接口定义、Ollama 探测/模型发现/流式翻译测试原型、ADR 与架构文档。
-- **下一步**：`M1`（Translation Core：语言识别、忠实翻译 Prompt Builder、代码/URL 保护、流式任务服务与取消控制）。
+- **当前里程碑**：`M1` 已完成（Translation Core：语言识别、十条规则 Prompt Builder、代码/URL/公式保护与流式还原、长文本分段、`TranslationService` 与双向取消）
+- **下一步**：`M2`（Ollama 模型下载进度/取消与删除、设备资源探测、`cantranslate` CLI 与对齐 `CAN PDF` 的 `cantranslate mcp` 服务）。
 
 ## 工程结构
 

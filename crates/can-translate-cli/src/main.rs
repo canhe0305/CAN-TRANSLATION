@@ -1,12 +1,16 @@
 use can_translate_core::{
-    prepare_request, ConnectionStatus, Language, ModelInfo, TranslationError, TranslationEvent,
-    TranslationMode, TranslationProvider, TranslationRequest, TranslationResult,
+    ConnectionStatus, DefaultTranslationService, Language, ModelInfo, ProviderRegistry,
+    ServiceConfig, TranslationError, TranslationEvent, TranslationMode, TranslationProvider,
+    TranslationRequest, TranslationResult, TranslationService,
 };
-use can_translate_providers::{OllamaConfig, OllamaProvider, DEFAULT_OLLAMA_ENDPOINT};
+use can_translate_providers::{
+    OllamaConfig, OllamaProvider, DEFAULT_OLLAMA_ENDPOINT, OLLAMA_PROVIDER_ID,
+};
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 #[derive(Parser)]
 #[command(
@@ -35,8 +39,9 @@ enum Commands {
     /// List available models from local Ollama
     Models,
 
-    /// Run a streaming translation connectivity probe against a local Ollama model
-    ProbeTranslate {
+    /// Translate text through TranslationService (supports streaming, auto-detect, protection)
+    #[command(alias = "probe-translate")]
+    Translate {
         /// Model name in Ollama (e.g. "qwen2.5:latest" or "translategemma:4b")
         #[arg(long)]
         model: String,
@@ -52,6 +57,10 @@ enum Commands {
         /// Translation mode: faithful, natural, academic, technical, literal
         #[arg(long, default_value = "faithful")]
         mode: String,
+
+        /// Optional background context for disambiguation
+        #[arg(long)]
+        context: Option<String>,
 
         /// Text to translate
         text: String,
@@ -113,25 +122,31 @@ fn emit_result<T: Serialize, F: FnOnce(&T)>(
     }
 }
 
-fn build_ollama(endpoint: &str) -> Result<OllamaProvider, String> {
+fn format_error(err: TranslationError) -> String {
+    format!("{}（建议：{}）", err.message, err.suggestion)
+}
+
+fn build_ollama(endpoint: &str) -> Result<Arc<OllamaProvider>, String> {
     let config = OllamaConfig {
         endpoint: endpoint.to_string(),
         ..OllamaConfig::default()
     };
-    OllamaProvider::new(config).map_err(|e| TranslationError::from(e).message)
+    OllamaProvider::new(config)
+        .map(Arc::new)
+        .map_err(|e| format_error(TranslationError::from(e)))
 }
 
 async fn run_detect(provider: &OllamaProvider) -> Result<DetectReport, String> {
     let connection = provider
         .check_connection()
         .await
-        .map_err(|e| TranslationError::from(e).message)?;
+        .map_err(|e| format_error(TranslationError::from(e)))?;
 
     let installed_models = if connection.reachable {
         provider
             .list_models()
             .await
-            .map_err(|e| TranslationError::from(e).message)?
+            .map_err(|e| format_error(TranslationError::from(e)))?
     } else {
         Vec::new()
     };
@@ -142,35 +157,30 @@ async fn run_detect(provider: &OllamaProvider) -> Result<DetectReport, String> {
     })
 }
 
-async fn run_probe_translate(
-    provider: &OllamaProvider,
+async fn run_translate(
+    service: &DefaultTranslationService,
     model: String,
     from: String,
     to: String,
     mode_name: String,
+    context: Option<String>,
     text: String,
     stream_to_stdout: bool,
 ) -> Result<TranslationResult, String> {
-    if text.trim().is_empty() {
-        return Err("待翻译文本不能为空。".to_string());
-    }
-
     let mode = TranslationMode::from_name(&mode_name)
         .ok_or_else(|| format!("不支持的翻译模式：{mode_name}"))?;
 
-    let mut request = TranslationRequest::new(text, Language::from_code(&from), Language::from_code(&to));
+    let mut request =
+        TranslationRequest::new(text, Language::from_code(&from), Language::from_code(&to));
     request.mode = mode;
-    request.provider_id = Some(provider.provider_id().to_string());
-    request.model_id = Some(model.clone());
+    request.context = context;
+    request.provider_id = Some(OLLAMA_PROVIDER_ID.to_string());
+    request.model_id = Some(model);
 
-    let prepared = prepare_request(request, model);
-    let mut stream = provider
-        .translate(prepared)
+    let mut stream = service
+        .translate_stream(request)
         .await
-        .map_err(|e| {
-            let mapped = TranslationError::from(e);
-            format!("{}（建议：{}）", mapped.message, mapped.suggestion)
-        })?;
+        .map_err(format_error)?;
 
     let mut final_result: Option<TranslationResult> = None;
 
@@ -189,12 +199,8 @@ async fn run_probe_translate(
                 }
                 final_result = Some(result);
             }
-            TranslationEvent::Failed(err) => {
-                return Err(format!("{}（建议：{}）", err.message, err.suggestion));
-            }
-            TranslationEvent::Cancelled => {
-                return Err("翻译任务已取消。".to_string());
-            }
+            TranslationEvent::Failed(err) => return Err(format_error(err)),
+            TranslationEvent::Cancelled => return Err("翻译任务已取消。".to_string()),
         }
     }
 
@@ -210,6 +216,10 @@ async fn main() -> ExitCode {
         Ok(p) => p,
         Err(err) => return emit_result::<(), _>(json, "init", Err(err), |_| {}),
     };
+
+    let mut registry = ProviderRegistry::new();
+    registry.register(Arc::clone(&provider) as Arc<dyn TranslationProvider>);
+    let service = DefaultTranslationService::new(Arc::new(registry), ServiceConfig::default());
 
     match cli.command {
         Commands::Detect => {
@@ -239,10 +249,10 @@ async fn main() -> ExitCode {
             })
         }
         Commands::Models => {
-            let res = provider
-                .list_models()
+            let res = service
+                .list_models(OLLAMA_PROVIDER_ID)
                 .await
-                .map_err(|e| TranslationError::from(e).message);
+                .map_err(format_error);
             emit_result(json, "models", res, |models| {
                 println!("已发现 {} 个本地模型：", models.len());
                 for m in models {
@@ -250,18 +260,25 @@ async fn main() -> ExitCode {
                 }
             })
         }
-        Commands::ProbeTranslate {
+        Commands::Translate {
             model,
             from,
             to,
             mode,
+            context,
             text,
         } => {
-            let res = run_probe_translate(&provider, model, from, to, mode, text, !json).await;
-            emit_result(json, "probe-translate", res, |result| {
+            let res =
+                run_translate(&service, model, from, to, mode, context, text, !json).await;
+            emit_result(json, "translate", res, |result| {
+                let detected = result
+                    .detected_language
+                    .as_ref()
+                    .map(|l| l.prompt_name())
+                    .unwrap_or("manual");
                 println!(
-                    "[完成 | provider={} | model={} | {} ms]",
-                    result.provider_id, result.model_id, result.duration_ms
+                    "[完成 | provider={} | model={} | detected={} | {} ms]",
+                    result.provider_id, result.model_id, detected, result.duration_ms
                 );
             })
         }

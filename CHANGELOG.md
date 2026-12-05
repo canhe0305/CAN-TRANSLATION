@@ -2,6 +2,18 @@
 
 All notable changes to CAN Translate will be documented in this file.
 
+## [0.1.0-m1] - 2026-12-05
+
+### Added
+- Completed `can-translate-core` Translation Core with zero UI dependencies:
+  - Lightweight local language detection (`language.rs`) distinguishing Simplified vs Traditional Chinese, Japanese, Korean, French, German, Spanish, English, with short-text fallback and manual override.
+  - Non-translatable span protector (`protect.rs`) for fenced code, display/inline LaTeX math, inline code, and URLs, plus streaming placeholder restoration across chunk boundaries.
+  - Full 10-rule Prompt Builder (`prompt.rs`) supporting all 5 `TranslationMode`s and bounded `TranslationContext` (`None` / `UserContext` / `PreviousText`).
+  - Output normalization (`normalize.rs`) and paragraph-preserving segmentation (`segment.rs`) with `MAX_INPUT_CHARS` resource guard.
+  - `TranslationService` trait and `DefaultTranslationService` (`service.rs`) with Local-first enforcement, cooperative cancellation, pure-code short-circuiting, and `RedactedLogSummary` log redaction.
+- Wired `cantranslate translate` CLI command through `DefaultTranslationService`.
+- Added 20 core unit & integration tests (23 workspace tests total) plus live Ollama end-to-end verification.
+
 ## [0.1.0-m0] - 2026-12-05
 
 ### Added

@@ -77,6 +77,16 @@ impl TranslationMode {
     }
 }
 
+/// Explicitly scoped translation context (Whitepaper §5.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", content = "text", rename_all = "snake_case")]
+pub enum TranslationContext {
+    #[default]
+    None,
+    UserContext(String),
+    PreviousText(String),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranslationRequest {
     pub id: String,
@@ -85,6 +95,8 @@ pub struct TranslationRequest {
     pub target_language: Language,
     pub mode: TranslationMode,
     pub context: Option<String>,
+    #[serde(default)]
+    pub structured_context: TranslationContext,
     pub provider_id: Option<String>,
     pub model_id: Option<String>,
     pub stream: bool,
@@ -103,9 +115,20 @@ impl TranslationRequest {
             target_language,
             mode: TranslationMode::Faithful,
             context: None,
+            structured_context: TranslationContext::None,
             provider_id: None,
             model_id: None,
             stream: true,
+        }
+    }
+
+    pub fn effective_context(&self) -> TranslationContext {
+        if self.structured_context != TranslationContext::None {
+            return self.structured_context.clone();
+        }
+        match &self.context {
+            Some(text) if !text.trim().is_empty() => TranslationContext::UserContext(text.clone()),
+            _ => TranslationContext::None,
         }
     }
 }
@@ -192,6 +215,16 @@ pub struct ConnectionStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderInfo {
+    pub id: String,
+    pub kind: ProviderKind,
+    pub endpoint: String,
+    pub reachable: bool,
+    pub version: Option<String>,
+    pub is_local: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub id: String,
     pub name: String,
@@ -200,4 +233,34 @@ pub struct ModelInfo {
     pub parameter_size: Option<String>,
     pub quantization: Option<String>,
     pub installed: bool,
+}
+
+/// Safe metadata-only summary for diagnostic logging (Whitepaper §12: never log full text or keys).
+#[derive(Debug, Clone, Serialize)]
+pub struct RedactedLogSummary {
+    pub request_id: String,
+    pub source_chars: usize,
+    pub source_language: Language,
+    pub target_language: Language,
+    pub mode: TranslationMode,
+    pub provider_id: String,
+    pub model_id: String,
+}
+
+impl RedactedLogSummary {
+    pub fn from_request(
+        request: &TranslationRequest,
+        provider_id: impl Into<String>,
+        model_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            request_id: request.id.clone(),
+            source_chars: request.source_text.chars().count(),
+            source_language: request.source_language.clone(),
+            target_language: request.target_language.clone(),
+            mode: request.mode,
+            provider_id: provider_id.into(),
+            model_id: model_id.into(),
+        }
+    }
 }
