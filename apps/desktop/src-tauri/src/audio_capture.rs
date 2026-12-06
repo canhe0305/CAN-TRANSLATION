@@ -20,7 +20,8 @@ impl AudioSource {
 #[derive(Debug, Clone)]
 pub enum AudioCaptureEvent {
     Level(f32),
-    SpeechWav(Vec<u8>),
+    /// Raw 16 kHz mono i16 PCM speech segment (can be concatenated/coalesced losslessly).
+    SpeechPcm(Vec<i16>),
     Error(String),
 }
 
@@ -79,7 +80,7 @@ pub fn spawn_capture(
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::{encode_wav_16k_mono, AudioCaptureEvent, AudioSource};
+    use super::{AudioCaptureEvent, AudioSource};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -97,10 +98,13 @@ mod imp {
     const TARGET_RATE: usize = 16_000;
     const SPEECH_RMS_THRESHOLD: f32 = 0.016;
     const VOICED_PACKETS_TO_TRIGGER: u32 = 2;
+    const SOFT_PAUSE_MS: u64 = 240;
     const SILENCE_CUT_MS: u64 = 380;
     const PRE_ROLL_SAMPLES: usize = TARGET_RATE / 5; // 200ms pre-roll
-    const MAX_UTTERANCE_SAMPLES: usize = TARGET_RATE * 3; // 3.0s max wait for live feel
-    const MIN_UTTERANCE_SAMPLES: usize = (TARGET_RATE * 11) / 20; // 0.55s
+    const OVERLAP_TAIL_SAMPLES: usize = (TARGET_RATE * 15) / 100; // 150ms overlap on forced split
+    const SOFT_MIN_SAMPLES: usize = (TARGET_RATE * 12) / 10; // 1.2s before soft breath-cut
+    const MAX_UTTERANCE_SAMPLES: usize = (TARGET_RATE * 35) / 10; // 3.5s hard cap
+    const MIN_UTTERANCE_SAMPLES: usize = (TARGET_RATE * 55) / 100; // 0.55s
 
     pub fn run_wasapi_capture(
         source: AudioSource,
@@ -190,7 +194,7 @@ mod imp {
             if packet_len == 0 {
                 // Check silence timeout even when no new loopback packets arrive (e.g. speaker paused).
                 if in_speech && last_voice_at.elapsed() >= Duration::from_millis(SILENCE_CUT_MS) {
-                    flush_utterance(&mut speech_buf, tx);
+                    flush_utterance(&mut speech_buf, false, tx);
                     in_speech = false;
                 }
                 if last_level_sent.elapsed() >= Duration::from_millis(120) {
@@ -260,13 +264,18 @@ mod imp {
                     resample_pos = idx - mono.len() as f64;
 
                     if in_speech {
-                        let silence_elapsed =
-                            last_voice_at.elapsed() >= Duration::from_millis(SILENCE_CUT_MS);
-                        if speech_buf.len() >= MAX_UTTERANCE_SAMPLES || silence_elapsed {
-                            flush_utterance(&mut speech_buf, tx);
-                            if silence_elapsed {
-                                in_speech = false;
-                            }
+                        let silence_ms = last_voice_at.elapsed().as_millis() as u64;
+                        let soft_cut = speech_buf.len() >= SOFT_MIN_SAMPLES
+                            && silence_ms >= SOFT_PAUSE_MS;
+                        let silence_end = silence_ms >= SILENCE_CUT_MS;
+                        let hard_cut = speech_buf.len() >= MAX_UTTERANCE_SAMPLES;
+
+                        if silence_end || soft_cut {
+                            flush_utterance(&mut speech_buf, false, tx);
+                            in_speech = false;
+                        } else if hard_cut {
+                            // Keep a 150ms overlap tail so words straddling a hard cut are never sliced.
+                            flush_utterance(&mut speech_buf, true, tx);
                         }
                     }
                 }
@@ -276,18 +285,28 @@ mod imp {
         }
 
         if in_speech {
-            flush_utterance(&mut speech_buf, tx);
+            flush_utterance(&mut speech_buf, false, tx);
         }
         let _ = audio_client.Stop();
         Ok(())
     }
 
-    fn flush_utterance(buf: &mut Vec<i16>, tx: &mpsc::UnboundedSender<AudioCaptureEvent>) {
+    fn flush_utterance(
+        buf: &mut Vec<i16>,
+        keep_overlap: bool,
+        tx: &mpsc::UnboundedSender<AudioCaptureEvent>,
+    ) {
         if buf.len() >= MIN_UTTERANCE_SAMPLES {
-            let wav = encode_wav_16k_mono(buf);
-            let _ = tx.send(AudioCaptureEvent::SpeechWav(wav));
+            let _ = tx.send(AudioCaptureEvent::SpeechPcm(buf.clone()));
         }
-        buf.clear();
+        if keep_overlap && buf.len() > OVERLAP_TAIL_SAMPLES {
+            let start = buf.len() - OVERLAP_TAIL_SAMPLES;
+            let tail = buf[start..].to_vec();
+            buf.clear();
+            buf.extend_from_slice(&tail);
+        } else {
+            buf.clear();
+        }
     }
 
     unsafe fn detect_is_float(ptr: *const WAVEFORMATEX, fmt: WAVEFORMATEX) -> bool {

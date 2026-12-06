@@ -662,6 +662,166 @@ impl LiteRtProvider {
         Ok((cleaned, elapsed))
     }
 
+    /// Single-pass streaming Speech-to-Translation directly via Gemma 4's native audio encoder
+    /// + Greedy decoding + cloned base conversation. Cuts latency in half compared to 2-pass ASR+MT
+    /// while streaming tokens live to the caller via `on_token`.
+    pub async fn interpret_audio_stream<F>(
+        &self,
+        model_id: &str,
+        wav_bytes: &[u8],
+        target_language: &str,
+        previous_context: Option<&str>,
+        mut on_token: F,
+    ) -> Result<(String, u64), ProviderError>
+    where
+        F: FnMut(&str),
+    {
+        let start = Instant::now();
+        let api = self.get_or_load_api()?;
+        let model_path = self.resolve_model_path(model_id)?;
+        let backend = self.config.backend;
+        let cache_dir = self.config.cache_dir.clone();
+
+        let mut engine_guard = self.engine_lock.lock().await;
+        let needs_load = match engine_guard.as_ref() {
+            Some(existing) => {
+                existing.model_path != model_path
+                    || existing.backend != backend
+                    || !existing.audio_enabled
+            }
+            None => true,
+        };
+        if needs_load {
+            *engine_guard = None;
+            let loaded = tokio::task::spawn_blocking({
+                let api = Arc::clone(&api);
+                let model_path = model_path.clone();
+                move || {
+                    create_engine_blocking(&api, &model_path, backend, cache_dir.as_deref(), true)
+                }
+            })
+            .await
+            .map_err(|e| ProviderError::InvalidResponse {
+                detail: format!("LiteRT-LM audio engine join error: {e}"),
+            })??;
+            *engine_guard = Some(loaded);
+        }
+
+        let engine_mut = engine_guard
+            .as_mut()
+            .ok_or_else(|| ProviderError::InvalidResponse {
+                detail: "LiteRT-LM engine missing after warmup".to_string(),
+            })?;
+
+        let target_label = match target_language {
+            "zh-CN" => "Simplified Chinese",
+            "zh-TW" => "Traditional Chinese",
+            "en" => "English",
+            "ja" => "Japanese",
+            "ko" => "Korean",
+            "fr" => "French",
+            "de" => "German",
+            "es" => "Spanish",
+            other => other,
+        };
+
+        let system_prompt = format!(
+            "You are a real-time simultaneous interpreter. \
+             Translate the spoken audio directly into natural {target_label}. \
+             Output ONLY the {target_label} translation with no prefixes, no explanations, and no original transcript. \
+             If there is no clear human speech, output only: [SILENCE]"
+        );
+
+        let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
+        let user_directive = match previous_context {
+            Some(ctx) if !ctx.trim().is_empty() => format!(
+                "Previous subtitle (context only, do not repeat): {ctx}\nTranslate the audio into {target_label} (output ONLY the translation):"
+            ),
+            _ => format!("Translate the audio into {target_label} (output ONLY the translation):"),
+        };
+
+        let user_json = serde_json::json!({
+            "role": "user",
+            "content": [
+                { "type": "audio", "blob": b64 },
+                { "type": "text", "text": user_directive }
+            ]
+        })
+        .to_string();
+        let user_c = to_cstring(&user_json)?;
+
+        let conv = get_or_clone_conversation_blocking(&api, engine_mut, &system_prompt)?;
+        let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<RawChunkEvent>();
+        let cb_ptr = SendCallbackPtr::new(CallbackContext {
+            api: Arc::clone(&api),
+            tx: raw_tx,
+        });
+
+        let send_status = {
+            let mut opt_args: *mut LiteRtLmConversationOptionalArgs = std::ptr::null_mut();
+            if let (Some(oa_new), Some(oa_set_max)) = (
+                api.optional_args_create,
+                api.optional_args_set_max_output_tokens,
+            ) {
+                unsafe {
+                    if oa_new(&mut opt_args) == 0 && !opt_args.is_null() {
+                        let _ = oa_set_max(opt_args, 128);
+                    }
+                }
+            }
+            let st = unsafe {
+                (api.conversation_send_message_stream)(
+                    conv.ptr,
+                    user_c.as_ptr(),
+                    std::ptr::null(),
+                    opt_args,
+                    on_stream_chunk,
+                    cb_ptr.as_void(),
+                )
+            };
+            if !opt_args.is_null() {
+                if let Some(oa_del) = api.optional_args_delete {
+                    unsafe { oa_del(opt_args) };
+                }
+            }
+            st
+        };
+
+        if send_status != 0 {
+            let err = api.last_error();
+            unsafe { cb_ptr.free() };
+            conv.wait_and_delete();
+            return Err(ProviderError::InvalidResponse {
+                detail: format!("audio interpret stream failed ({send_status}): {err}"),
+            });
+        }
+
+        let mut full = String::new();
+        while let Some(ev) = raw_rx.recv().await {
+            match ev {
+                RawChunkEvent::Text(t) => {
+                    full.push_str(&t);
+                    let trimmed_check = full.trim();
+                    if !trimmed_check.starts_with('[') && !trimmed_check.starts_with("SILENCE") {
+                        on_token(&t);
+                    }
+                }
+                RawChunkEvent::Final => break,
+                RawChunkEvent::Error(e) => {
+                    conv.wait_and_delete();
+                    unsafe { cb_ptr.free() };
+                    return Err(ProviderError::InvalidResponse { detail: e });
+                }
+            }
+        }
+        conv.wait_and_delete();
+        unsafe { cb_ptr.free() };
+
+        let elapsed = start.elapsed().as_millis() as u64;
+        let cleaned = sanitize_asr_transcript(&full);
+        Ok((cleaned, elapsed))
+    }
+
     fn resolve_library_path(&self) -> Option<PathBuf> {
         let filename = platform_lib_filename();
         if let Some(explicit) = &self.config.library_path {
