@@ -7,7 +7,7 @@
       "display_name": "Gemma 4 E2B (内置推荐)",
       "provider": "litert",
       "tier": "default_recommended",
-      "role": "日常与通用翻译（兼容 8GB 内存设备）",
+      "role": "建议配置：8 GB+ 内存（支持 MacBook M1 8GB / 集显 / 独显，显存占用 ~1.5–2.0 GB）",
       "min_ram_gb": 8,
       "size_bytes": 2588147712,
       "verified_locally": true,
@@ -15,14 +15,14 @@
         "cn_mirror": "https://modelscope.cn/models/litert-community/gemma-4-E2B-it-litert-lm/resolve/master/gemma-4-E2B-it.litertlm",
         "huggingface": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm"
       },
-      "notes": "RTX 4080 实测 110.95 tok/s、显存增量 +1.52 GiB、专有名词与代码零幻觉；适配 8GB MacBook Air M1。"
+      "notes": "日常翻译 + 截屏 + 同声传译全能默认档；RTX 4080 实测 ~320 ms/句、专有名词与代码零幻觉。"
     },
     {
       "id": "gemma-4-E4B-it.litertlm",
       "display_name": "Gemma 4 E4B (高质量学术档)",
       "provider": "litert",
       "tier": "recommended",
-      "role": "学术论文与复杂长句（建议 16GB+ 内存）",
+      "role": "建议配置：16 GB+ 内存 + 独显 ≥6 GB 显存（或 Apple Silicon 16 GB+，显存占用 ~3.0 GB）",
       "min_ram_gb": 16,
       "size_bytes": 3659530240,
       "verified_locally": true,
@@ -30,19 +30,19 @@
         "cn_mirror": "https://modelscope.cn/models/litert-community/gemma-4-E4B-it-litert-lm/resolve/master/gemma-4-E4B-it.litertlm",
         "huggingface": "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm"
       },
-      "notes": "RTX 4080 实测 65.66 tok/s、显存增量 +2.99 GiB；7 模型对比中语义忠实度最高（~90/100）。"
+      "notes": "适合学术论文与复杂长难句；7 模型对比中语义忠实度最高（~90/100），8 GB 设备不建议开启以免触发内存交换。"
     },
     {
       "id": "translategemma:4b",
       "display_name": "TranslateGemma 4B (Ollama)",
       "provider": "ollama",
       "tier": "optional",
-      "role": "Ollama 翻译专精模型（建议 16GB+ 内存）",
+      "role": "建议配置：16 GB+ 内存 + 独显 ≥6 GB 显存（需本机安装并启动 Ollama）",
       "min_ram_gb": 16,
       "size_bytes": 3300000000,
       "verified_locally": true,
       "download_urls": {},
-      "notes": "RTX 4080 实测 122.2 tok/s、显存增量 +3.60 GiB；需用户本机安装 Ollama。"
+      "notes": "Ollama 翻译专精模型，RTX 4080 实测 122.2 tok/s、显存增量 +3.60 GiB。"
     }
   ]
 }

@@ -376,6 +376,18 @@ export function SettingsModal({
                           )}
                         </div>
                       </div>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 500,
+                          color: "var(--p-cans-ink)",
+                          background: "var(--p-cans-soft)",
+                          padding: "5px 9px",
+                          borderRadius: 7,
+                        }}
+                      >
+                        {m.role}
+                      </div>
                       <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>{m.notes}</div>
                       {tooHeavyFor8Gb && (
                         <div style={{ fontSize: 12, color: "var(--p-danger)" }}>
@@ -402,7 +414,9 @@ export function SettingsModal({
 
                 <div className="cans-card">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <strong style={{ fontSize: 13 }}>OpenAI Compatible API（支持 DeepSeek / OpenRouter / 自建）</strong>
+                    <strong style={{ fontSize: 13 }}>
+                      OpenAI Compatible API（支持 智谱 GLM / DeepSeek / OpenRouter / OpenAI）
+                    </strong>
                     <span className="cans-pill">
                       <span className={`cans-dot ${settings?.openai_has_key ? "" : "offline"}`} />
                       {settings?.default_provider === "openai"
@@ -417,11 +431,21 @@ export function SettingsModal({
                       className="cans-icon-btn"
                       style={{ fontSize: 11, padding: "3px 8px" }}
                       onClick={() => {
-                        setOpenaiUrl("https://api.openai.com/v1");
-                        setOpenaiModel("gpt-4o-mini");
+                        setOpenaiUrl("https://open.bigmodel.cn/api/paas/v4");
+                        setOpenaiModel("glm-4.5-air");
                       }}
                     >
-                      填入 OpenAI
+                      填入 智谱 GLM (通用)
+                    </button>
+                    <button
+                      className="cans-icon-btn"
+                      style={{ fontSize: 11, padding: "3px 8px" }}
+                      onClick={() => {
+                        setOpenaiUrl("https://open.bigmodel.cn/api/coding/paas/v4");
+                        setOpenaiModel("glm-4.5");
+                      }}
+                    >
+                      填入 智谱 GLM Coding 订阅
                     </button>
                     <button
                       className="cans-icon-btn"
@@ -437,12 +461,25 @@ export function SettingsModal({
                       className="cans-icon-btn"
                       style={{ fontSize: 11, padding: "3px 8px" }}
                       onClick={() => {
+                        setOpenaiUrl("https://api.openai.com/v1");
+                        setOpenaiModel("gpt-4o-mini");
+                      }}
+                    >
+                      填入 OpenAI
+                    </button>
+                    <button
+                      className="cans-icon-btn"
+                      style={{ fontSize: 11, padding: "3px 8px" }}
+                      onClick={() => {
                         setOpenaiUrl("https://openrouter.ai/api/v1");
                         setOpenaiModel("openai/gpt-4o-mini");
                       }}
                     >
                       填入 OpenRouter
                     </button>
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--p-cans-muted)" }}>
+                    智谱 GLM 常用模型 ID：<code>glm-4.5-air</code> / <code>glm-4.5</code> / <code>glm-4-plus</code> / <code>glm-4-flash</code>（按你的订阅档位填写即可）
                   </div>
                   <input
                     className="cans-input"
