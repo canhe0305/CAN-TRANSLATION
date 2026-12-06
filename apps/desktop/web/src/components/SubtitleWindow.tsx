@@ -90,7 +90,7 @@ export function SubtitleWindow() {
       await stopLiveInterpret();
     } else {
       try {
-        await startLiveInterpret(source, sourceLang, targetLang);
+        await startLiveInterpret(source, sourceLang, targetLang, bilingual);
       } catch (err) {
         setErrorMsg(String(err));
       }

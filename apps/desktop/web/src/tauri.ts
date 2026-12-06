@@ -225,12 +225,14 @@ export function startLiveInterpret(
   source: "loopback" | "mic",
   sourceLanguage: string,
   targetLanguage: string,
+  bilingual: boolean,
   modelId?: string,
 ): Promise<void> {
   return invoke("start_live_interpret", {
     source,
     sourceLanguage,
     targetLanguage,
+    bilingual,
     modelId: modelId || null,
   });
 }

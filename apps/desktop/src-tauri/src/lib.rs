@@ -952,6 +952,7 @@ fn start_live_interpret(
     source: String,
     source_language: Option<String>,
     target_language: String,
+    bilingual: Option<bool>,
     model_id: Option<String>,
 ) -> Result<(), String> {
     stop_live_interpret_inner(&state);
@@ -962,6 +963,21 @@ fn start_live_interpret(
     }
 
     let resolved_source_lang = source_language.unwrap_or_else(|| "en".to_string());
+    let show_bilingual = bilingual.unwrap_or(true);
+    let active_provider = state
+        .storage
+        .get_setting("general.default_provider")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string());
+    let active_text_model = state
+        .storage
+        .get_setting("general.default_model")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string());
+    let use_cloud_async_mt = active_provider != LITERT_PROVIDER_ID;
+    let translation_service = state.build_service();
     let resolved_model = model_id
         .filter(|m| m.ends_with(".litertlm"))
         .or_else(|| {
@@ -1041,43 +1057,125 @@ fn start_live_interpret(
                     let seg_id_tok = seg_id.clone();
                     let ts_tok = ts.clone();
 
-                    match litert
-                        .interpret_audio_stream(
-                            &resolved_model,
-                            &wav,
-                            &resolved_source_lang,
-                            &target_language,
-                            |src_part, dst_part| {
-                                let _ = app_for_tok.emit(
-                                    "subtitle:segment",
-                                    SubtitleSegmentPayload {
-                                        id: seg_id_tok.clone(),
-                                        source_text: src_part.to_string(),
-                                        translated_text: dst_part.to_string(),
-                                        duration_ms: 0,
-                                        timestamp: ts_tok.clone(),
-                                    },
-                                );
-                            },
-                        )
-                        .await
-                    {
-                        Ok((final_src, final_dst, total_ms)) => {
-                            if !final_src.trim().is_empty() || !final_dst.trim().is_empty() {
-                                let _ = app.emit(
-                                    "subtitle:segment",
-                                    SubtitleSegmentPayload {
-                                        id: seg_id,
-                                        source_text: final_src,
-                                        translated_text: final_dst,
-                                        duration_ms: total_ms,
-                                        timestamp: ts,
-                                    },
-                                );
+                    if use_cloud_async_mt {
+                        // True parallel async pipeline: local GPU does fast verbatim ASR,
+                        // then immediately spawns an independent async cloud MT task so GPU
+                        // moves on to the next audio clip without waiting for translation!
+                        match litert.transcribe_audio_wav(&resolved_model, &wav).await {
+                            Ok((src, asr_ms)) => {
+                                if !src.trim().is_empty() {
+                                    let _ = app.emit(
+                                        "subtitle:segment",
+                                        SubtitleSegmentPayload {
+                                            id: seg_id.clone(),
+                                            source_text: src.clone(),
+                                            translated_text: String::new(),
+                                            duration_ms: asr_ms,
+                                            timestamp: ts.clone(),
+                                        },
+                                    );
+                                    let svc = Arc::clone(&translation_service);
+                                    let app_mt = app.clone();
+                                    let tgt = target_language.clone();
+                                    let prov = active_provider.clone();
+                                    let mdl = active_text_model.clone();
+                                    let sf = Arc::clone(&stop_flag);
+                                    tauri::async_runtime::spawn(async move {
+                                        let req = TranslationRequest {
+                                            id: seg_id.clone(),
+                                            source_text: src.clone(),
+                                            source_language: Language::Auto,
+                                            target_language: Language::from_code(&tgt),
+                                            mode: TranslationMode::Natural,
+                                            context: None,
+                                            structured_context: Default::default(),
+                                            provider_id: Some(prov),
+                                            model_id: Some(mdl),
+                                            stream: true,
+                                        };
+                                        if let Ok(mut stream) = svc.translate_stream(req).await {
+                                            let mut dst = String::new();
+                                            while let Some(tev) = stream.receiver.recv().await {
+                                                if sf.load(Ordering::Relaxed) {
+                                                    break;
+                                                }
+                                                match tev {
+                                                    TranslationEvent::Token(tok) => {
+                                                        dst.push_str(&tok);
+                                                        let _ = app_mt.emit(
+                                                            "subtitle:segment",
+                                                            SubtitleSegmentPayload {
+                                                                id: seg_id.clone(),
+                                                                source_text: src.clone(),
+                                                                translated_text: dst.clone(),
+                                                                duration_ms: asr_ms,
+                                                                timestamp: ts.clone(),
+                                                            },
+                                                        );
+                                                    }
+                                                    TranslationEvent::Completed(res) => {
+                                                        let _ = app_mt.emit(
+                                                            "subtitle:segment",
+                                                            SubtitleSegmentPayload {
+                                                                id: seg_id.clone(),
+                                                                source_text: src.clone(),
+                                                                translated_text: res.translated_text,
+                                                                duration_ms: asr_ms + res.duration_ms,
+                                                                timestamp: ts.clone(),
+                                                            },
+                                                        );
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                            Err(err) => {
+                                let _ = app.emit("subtitle:error", err.to_string());
                             }
                         }
-                        Err(err) => {
-                            let _ = app.emit("subtitle:error", err.to_string());
+                    } else {
+                        match litert
+                            .interpret_audio_stream(
+                                &resolved_model,
+                                &wav,
+                                &resolved_source_lang,
+                                &target_language,
+                                show_bilingual,
+                                |src_part, dst_part| {
+                                    let _ = app_for_tok.emit(
+                                        "subtitle:segment",
+                                        SubtitleSegmentPayload {
+                                            id: seg_id_tok.clone(),
+                                            source_text: src_part.to_string(),
+                                            translated_text: dst_part.to_string(),
+                                            duration_ms: 0,
+                                            timestamp: ts_tok.clone(),
+                                        },
+                                    );
+                                },
+                            )
+                            .await
+                        {
+                            Ok((final_src, final_dst, total_ms)) => {
+                                if !final_src.trim().is_empty() || !final_dst.trim().is_empty() {
+                                    let _ = app.emit(
+                                        "subtitle:segment",
+                                        SubtitleSegmentPayload {
+                                            id: seg_id,
+                                            source_text: final_src,
+                                            translated_text: final_dst,
+                                            duration_ms: total_ms,
+                                            timestamp: ts,
+                                        },
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                let _ = app.emit("subtitle:error", err.to_string());
+                            }
                         }
                     }
                     let _ = app.emit("subtitle:processing", false);

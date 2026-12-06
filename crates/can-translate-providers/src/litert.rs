@@ -586,6 +586,7 @@ impl LiteRtProvider {
             Output ONLY the exact spoken words in their original language. \
             Do NOT translate, do NOT explain, do NOT add greetings or prefixes. \
             If the audio has no clear human speech, output only: [SILENCE]";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
         let user_json = serde_json::json!({
             "role": "user",
             "content": [
@@ -662,15 +663,17 @@ impl LiteRtProvider {
         Ok((cleaned, elapsed))
     }
 
-    /// Single-pass streaming Speech-to-Bilingual-Subtitle directly via Gemma 4's native audio encoder
-    /// + Greedy decoding + cloned base conversation.
-    /// Outputs `source_text || translated_text` so both original and translation stream live in 1 GPU pass.
+    /// Single-pass streaming Speech-to-Translation via Gemma 4's native audio encoder.
+    /// - When `bilingual == false`: outputs ONLY target translation (fastest ~300ms, 96 token cap).
+    /// - When `bilingual == true`: outputs `translation || source_transcript` (Translation-First!)
+    ///   so Chinese appears immediately at ~150ms TTFT without waiting for the source transcript first.
     pub async fn interpret_audio_stream<F>(
         &self,
         model_id: &str,
         wav_bytes: &[u8],
         source_language: &str,
         target_language: &str,
+        bilingual: bool,
         mut on_update: F,
     ) -> Result<(String, String, u64), ProviderError>
     where
@@ -731,19 +734,34 @@ impl LiteRtProvider {
         let src_label = lang_name(source_language);
         let dst_label = lang_name(target_language);
 
-        let system_prompt = format!(
-            "You are a real-time bilingual subtitle interpreter. \
-             Listen to the audio in {src_label}. \
-             Output ONLY one line in this exact format: <verbatim {src_label} transcript> || <natural {dst_label} translation>\n\
-             No prefixes, no labels, no explanations. \
-             If there is no clear human speech, output only: [SILENCE]"
-        );
+        let (system_prompt, user_directive, max_tokens) = if bilingual {
+            (
+                format!(
+                    "You are a real-time simultaneous interpreter. \
+                     Listen to the audio in {src_label}. \
+                     Output ONLY one line in this exact format: <natural {dst_label} translation> || <verbatim {src_label} transcript>\n\
+                     Put the {dst_label} translation FIRST before ||. No prefixes, no labels, no explanations. \
+                     If there is no clear human speech, output only: [SILENCE]"
+                ),
+                format!(
+                    "Translate the {src_label} audio to {dst_label} FIRST, then || and the {src_label} transcript (`translation || transcript`):"
+                ),
+                160,
+            )
+        } else {
+            (
+                format!(
+                    "You are a real-time simultaneous interpreter. \
+                     Listen to the audio in {src_label} and translate it directly into natural {dst_label}. \
+                     Output ONLY the {dst_label} translation with no prefixes, no explanations, and no original transcript. \
+                     If there is no clear human speech, output only: [SILENCE]"
+                ),
+                format!("Translate the {src_label} speech into {dst_label} (output ONLY the translation):"),
+                96,
+            )
+        };
 
         let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
-        let user_directive = format!(
-            "Transcribe the {src_label} speech and translate to {dst_label} using format `transcript || translation`:"
-        );
-
         let user_json = serde_json::json!({
             "role": "user",
             "content": [
@@ -769,7 +787,7 @@ impl LiteRtProvider {
             ) {
                 unsafe {
                     if oa_new(&mut opt_args) == 0 && !opt_args.is_null() {
-                        let _ = oa_set_max(opt_args, 192);
+                        let _ = oa_set_max(opt_args, max_tokens);
                     }
                 }
             }
@@ -816,8 +834,12 @@ impl LiteRtProvider {
                         }
                     }
                     if streaming_unlocked {
-                        let (s, d) = split_bilingual_pair(&full);
-                        on_update(&s, &d);
+                        if bilingual {
+                            let (dst, src) = split_translation_first_pair(&full);
+                            on_update(&src, &dst);
+                        } else {
+                            on_update("", full.trim());
+                        }
                     }
                 }
                 RawChunkEvent::Final => break,
@@ -836,7 +858,12 @@ impl LiteRtProvider {
         if cleaned.is_empty() {
             return Ok((String::new(), String::new(), elapsed));
         }
-        let (src, dst) = split_bilingual_pair(&cleaned);
+        let (src, dst) = if bilingual {
+            let (d, s) = split_translation_first_pair(&cleaned);
+            (s, d)
+        } else {
+            (String::new(), cleaned)
+        };
         if !streaming_unlocked && (!src.is_empty() || !dst.is_empty()) {
             on_update(&src, &dst);
         }
@@ -1184,7 +1211,7 @@ fn build_silent_wav_16k_mono(num_samples: usize) -> Vec<u8> {
     out
 }
 
-fn split_bilingual_pair(raw: &str) -> (String, String) {
+fn split_translation_first_pair(raw: &str) -> (String, String) {
     let cleaned = raw.replace('\n', " ");
     if let Some((left, right)) = cleaned.split_once("||") {
         (left.trim().to_string(), right.trim().to_string())
