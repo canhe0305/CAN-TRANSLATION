@@ -549,18 +549,33 @@ export function SettingsModal({
                     <button
                       className="cans-btn cans-btn-primary"
                       onClick={async () => {
-                        await saveGeneralSettings({
-                          defaultProvider: "openai",
-                          defaultModel: openaiModel,
-                          defaultMode,
-                          ollamaUrl,
-                          historyEnabled,
-                        });
-                        setCloudFeedback(`已切换当前引擎为 OpenAI Compatible (${openaiModel})`);
-                        await onRefresh();
+                        try {
+                          const st = await saveCloudProvider({
+                            providerId: "openai",
+                            baseUrl: openaiUrl.trim(),
+                            modelId: openaiModel.trim(),
+                            apiKey: openaiKey.trim() || undefined,
+                          });
+                          setOpenaiKey("");
+                          await saveGeneralSettings({
+                            defaultProvider: "openai",
+                            defaultModel: openaiModel.trim(),
+                            defaultMode,
+                            ollamaUrl,
+                            historyEnabled,
+                          });
+                          setCloudFeedback(
+                            st.reachable
+                              ? `已保存并切换到 ${openaiModel.trim()}（连接测试通过）`
+                              : `已保存并切换到 ${openaiModel.trim()}，但测试返回：${st.detail || "连接失败"}`,
+                          );
+                          await onRefresh();
+                        } catch (e) {
+                          setCloudFeedback(`保存失败：${String(e)}`);
+                        }
                       }}
                     >
-                      设为当前引擎
+                      保存并立即使用
                     </button>
                   </div>
                 </div>
@@ -619,18 +634,32 @@ export function SettingsModal({
                     <button
                       className="cans-btn cans-btn-primary"
                       onClick={async () => {
-                        await saveGeneralSettings({
-                          defaultProvider: "anthropic",
-                          defaultModel: anthropicModel,
-                          defaultMode,
-                          ollamaUrl,
-                          historyEnabled,
-                        });
-                        setCloudFeedback(`已切换当前引擎为 Anthropic (${anthropicModel})`);
-                        await onRefresh();
+                        try {
+                          const st = await saveCloudProvider({
+                            providerId: "anthropic",
+                            modelId: anthropicModel.trim(),
+                            apiKey: anthropicKey.trim() || undefined,
+                          });
+                          setAnthropicKey("");
+                          await saveGeneralSettings({
+                            defaultProvider: "anthropic",
+                            defaultModel: anthropicModel.trim(),
+                            defaultMode,
+                            ollamaUrl,
+                            historyEnabled,
+                          });
+                          setCloudFeedback(
+                            st.reachable
+                              ? `已保存并切换到 Anthropic (${anthropicModel.trim()})`
+                              : `已保存并切换到 Anthropic，但测试返回：${st.detail || "连接失败"}`,
+                          );
+                          await onRefresh();
+                        } catch (e) {
+                          setCloudFeedback(`保存失败：${String(e)}`);
+                        }
                       }}
                     >
-                      设为当前引擎
+                      保存并立即使用
                     </button>
                   </div>
                 </div>

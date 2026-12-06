@@ -62,10 +62,28 @@ impl OpenAiCompatibleProvider {
     }
 
     fn endpoint(&self, suffix: &str) -> String {
-        if self.config.base_url.ends_with("/v1") {
-            format!("{}{}", self.config.base_url, suffix)
+        let base = self
+            .config
+            .base_url
+            .trim()
+            .trim_end_matches('/')
+            .trim_end_matches("/chat/completions")
+            .trim_end_matches('/');
+
+        // Respect already-versioned paths such as /v1, /v2, /v3, /v4 (Zhipu GLM), /v1beta,
+        // /paas/v4, /compatible-mode/v1, etc. Only append /v1 for bare host URLs like https://api.openai.com.
+        let has_version_or_path = base.ends_with("/v1")
+            || base.ends_with("/v2")
+            || base.ends_with("/v3")
+            || base.ends_with("/v4")
+            || base.ends_with("/v1beta")
+            || base.contains("/paas/")
+            || base.contains("/compatible-mode");
+
+        if has_version_or_path {
+            format!("{base}{suffix}")
         } else {
-            format!("{}/v1{}", self.config.base_url, suffix)
+            format!("{base}/v1{suffix}")
         }
     }
 
@@ -177,6 +195,69 @@ impl TranslationProvider for OpenAiCompatibleProvider {
                 version: None,
                 detail: Some("未配置 API Key".to_string()),
             });
+        }
+
+        let url = self.endpoint("/chat/completions");
+        if let Some(model) = self
+            .config
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            // Probe with a tiny real chat completion so providers that don't implement GET /models
+            // (e.g. Zhipu GLM Coding Plan & many OpenAI-compatible relays) are verified accurately.
+            let body = serde_json::json!({
+                "model": model,
+                "stream": false,
+                "max_tokens": 4,
+                "messages": [{ "role": "user", "content": "Hi" }]
+            });
+            let resp = self
+                .client
+                .post(&url)
+                .bearer_auth(&self.config.api_key)
+                .json(&body)
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await;
+
+            return match resp {
+                Ok(r) if r.status().is_success() => Ok(ConnectionStatus {
+                    provider_id: self.config.provider_id.clone(),
+                    kind: ProviderKind::OpenAiCompatible,
+                    endpoint: url,
+                    reachable: true,
+                    version: Some(model.to_string()),
+                    detail: Some("连接成功".to_string()),
+                }),
+                Ok(r) => {
+                    let code = r.status();
+                    let err_body = r.text().await.unwrap_or_default();
+                    let short_body: String = err_body.trim().chars().take(180).collect();
+                    let detail = if code == StatusCode::UNAUTHORIZED || code == StatusCode::FORBIDDEN {
+                        format!("API Key 无效或无权限 (HTTP {})：{}", code.as_u16(), short_body)
+                    } else {
+                        format!("HTTP {} ({})：{}", code.as_u16(), url, short_body)
+                    };
+                    Ok(ConnectionStatus {
+                        provider_id: self.config.provider_id.clone(),
+                        kind: ProviderKind::OpenAiCompatible,
+                        endpoint: url,
+                        reachable: false,
+                        version: None,
+                        detail: Some(detail),
+                    })
+                }
+                Err(e) => Ok(ConnectionStatus {
+                    provider_id: self.config.provider_id.clone(),
+                    kind: ProviderKind::OpenAiCompatible,
+                    endpoint: url.clone(),
+                    reachable: false,
+                    version: None,
+                    detail: Some(format!("网络请求失败 ({url})：{e}")),
+                }),
+            };
         }
 
         let resp = self
