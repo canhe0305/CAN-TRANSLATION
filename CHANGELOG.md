@@ -2,6 +2,14 @@
 
 All notable changes to CAN Translate will be documented in this file.
 
+## [0.1.0-m2] - 2026-12-06
+
+### Added
+- Added `can-translate-platform` crate (`windows.rs` / `macos.rs`) for host RAM, available disk space, and `MemoryTier` (`Entry8Gb` vs `High16GbPlus`) detection.
+- Added streaming model download (`download_model_with_progress` with HTTP `Range` resume and cancellation) and safe model deletion (`delete_litert_model`), plus `OllamaProvider::pull_model` and `delete_model`.
+- Updated `config/recommended-models.json` to schema v2 based on 7-model RTX 4080 benchmarks (`gemma-4-E2B-it.litertlm` default for 8GB+, `gemma-4-E4B-it.litertlm` for 16GB+, `translategemma:4b` optional).
+- Implemented `cantranslate mcp` JSON-RPC 2.0 (`2024-11-05`) stdio server aligned with `CAN PDF`, exposing `translate_health`, `translate_list_models`, `translate_detect_language`, and `translate_text`.
+
 ## [0.1.0-litert-ffi] - 2026-12-05
 
 ### Added

@@ -275,7 +275,8 @@ impl TranslationService for DefaultTranslationService {
             };
             match provider.check_connection().await {
                 Ok(status) => {
-                    let is_local = status.kind == ProviderKind::Ollama;
+                    let is_local =
+                        matches!(status.kind, ProviderKind::LiteRt | ProviderKind::Ollama);
                     infos.push(ProviderInfo {
                         id: status.provider_id,
                         kind: status.kind,

@@ -4,6 +4,24 @@
 
 ---
 
+## M2 验收报告（平台资源探测、模型管理与 MCP 闭环 · 2026-12-06）
+
+### 1. 编译与自动化测试（29/29 通过，0 warnings）
+
+- `can-translate-core`：13 项单元 + 7 项集成测试通过
+- `can-translate-platform`：1 项实机内存/磁盘探测测试通过（`detects_real_host_memory_and_disk`）
+- `can-translate-providers`：8 项单元测试通过（含 `download::tests::rejects_path_traversal_on_delete`）
+
+### 2. 本机真机实测（Windows 11 + RTX 4080）
+
+| # | 验证项 | 实际结果 | 状态 |
+|---|---|---|---|
+| 1 | `cantranslate detect` | 识别 `windows/x86_64`、`~63 GB` RAM（`High16GbPlus`）、`~89 GB` 可用磁盘；自动发现 `litert-lm.dll` (`C-API 1.1.0`) 与本地 `E2B` / `E4B` 模型 | ✅ 通过 |
+| 2 | `cantranslate models recommended` | 正确读取 `config/recommended-models.json`（含 `min_ram_gb` 分层与国内魔搭/HF 镜像地址） | ✅ 通过 |
+| 3 | `cantranslate mcp` (`initialize` / `tools/list` / `tools/call`) | 完整通过 JSON-RPC 2.0 (`2024-11-05`) 握手；`translate_detect_language` 识别 `chinese_traditional`；`translate_health` 返回双引擎与硬件状态；`translate_text` 本地输出 `"本地优先的 MCP 翻译有效。"`（`3029 ms`） | ✅ 通过 |
+
+---
+
 ## LiteRtProvider（纯 Rust FFI ↔ C ABI 1.1.0）真机验收（2026-12-05）
 
 ### 1. 编译与自动化测试（27/27 通过，0 warnings）

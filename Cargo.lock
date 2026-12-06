@@ -104,11 +104,13 @@ name = "can-translate-cli"
 version = "0.1.0"
 dependencies = [
  "can-translate-core",
+ "can-translate-platform",
  "can-translate-providers",
  "clap",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -122,6 +124,13 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+]
+
+[[package]]
+name = "can-translate-platform"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

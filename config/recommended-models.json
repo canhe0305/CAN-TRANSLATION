@@ -1,46 +1,48 @@
 {
-  "schema_version": 1,
-  "default_provider": "ollama",
+  "schema_version": 2,
+  "default_provider": "litert",
   "models": [
     {
-      "id": "translategemma:4b",
-      "display_name": "TranslateGemma 4B",
-      "provider": "ollama",
+      "id": "gemma-4-E2B-it.litertlm",
+      "display_name": "Gemma 4 E2B (内置推荐)",
+      "provider": "litert",
       "tier": "default_recommended",
-      "role": "日常翻译",
-      "recommended_ram_gb": 8,
-      "verified_locally": false,
-      "notes": "白皮书默认推荐日常翻译模型，需在 M0/M2 实测下载体积与双语质量。"
+      "role": "日常与通用翻译（兼容 8GB 内存设备）",
+      "min_ram_gb": 8,
+      "size_bytes": 2588147712,
+      "verified_locally": true,
+      "download_urls": {
+        "cn_mirror": "https://modelscope.cn/models/litert-community/gemma-4-E2B-it-litert-lm/resolve/master/gemma-4-E2B-it.litertlm",
+        "huggingface": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm"
+      },
+      "notes": "RTX 4080 实测 110.95 tok/s、显存增量 +1.52 GiB、专有名词与代码零幻觉；适配 8GB MacBook Air M1。"
     },
     {
-      "id": "translategemma:12b",
-      "display_name": "TranslateGemma 12B",
-      "provider": "ollama",
+      "id": "gemma-4-E4B-it.litertlm",
+      "display_name": "Gemma 4 E4B (高质量学术档)",
+      "provider": "litert",
       "tier": "recommended",
-      "role": "高质量翻译",
-      "recommended_ram_gb": 16,
-      "verified_locally": false,
-      "notes": "白皮书推荐高质量翻译模型。"
+      "role": "学术论文与复杂长句（建议 16GB+ 内存）",
+      "min_ram_gb": 16,
+      "size_bytes": 3659530240,
+      "verified_locally": true,
+      "download_urls": {
+        "cn_mirror": "https://modelscope.cn/models/litert-community/gemma-4-E4B-it-litert-lm/resolve/master/gemma-4-E4B-it.litertlm",
+        "huggingface": "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm"
+      },
+      "notes": "RTX 4080 实测 65.66 tok/s、显存增量 +2.99 GiB；7 模型对比中语义忠实度最高（~90/100）。"
     },
     {
-      "id": "translategemma:27b",
-      "display_name": "TranslateGemma 27B",
+      "id": "translategemma:4b",
+      "display_name": "TranslateGemma 4B (Ollama)",
       "provider": "ollama",
       "tier": "optional",
-      "role": "高性能设备",
-      "recommended_ram_gb": 32,
-      "verified_locally": false,
-      "notes": "面向大显存或大统一内存设备。"
-    },
-    {
-      "id": "qwen2.5:latest",
-      "display_name": "Qwen 2.5 (7B)",
-      "provider": "ollama",
-      "tier": "optional",
-      "role": "通用语言理解与翻译",
-      "recommended_ram_gb": 8,
-      "verified_locally": false,
-      "notes": "通用多语言备选模型，本机已安装可用于基准对比。"
+      "role": "Ollama 翻译专精模型（建议 16GB+ 内存）",
+      "min_ram_gb": 16,
+      "size_bytes": 3300000000,
+      "verified_locally": true,
+      "download_urls": {},
+      "notes": "RTX 4080 实测 122.2 tok/s、显存增量 +3.60 GiB；需用户本机安装 Ollama。"
     }
   ]
 }

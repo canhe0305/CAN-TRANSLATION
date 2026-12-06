@@ -64,6 +64,150 @@ impl OllamaProvider {
         &self.config.endpoint
     }
 
+    pub async fn delete_model(&self, model: &str) -> Result<(), ProviderError> {
+        #[derive(Serialize)]
+        struct DeleteReq<'a> {
+            model: &'a str,
+        }
+        let resp = self
+            .client
+            .delete(self.url("/api/delete"))
+            .timeout(self.config.connect_timeout)
+            .json(&DeleteReq { model })
+            .send()
+            .await
+            .map_err(|e| self.map_request_error(e))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(classify_http_error(status, model, &body));
+        }
+        Ok(())
+    }
+
+    pub async fn pull_model(
+        &self,
+        model: &str,
+        cancel_token: CancellationToken,
+    ) -> Result<mpsc::Receiver<crate::download::DownloadEvent>, ProviderError> {
+        #[derive(Serialize)]
+        struct PullReq<'a> {
+            model: &'a str,
+            stream: bool,
+        }
+        #[derive(Deserialize)]
+        struct PullChunk {
+            status: Option<String>,
+            total: Option<u64>,
+            completed: Option<u64>,
+            error: Option<String>,
+        }
+
+        let resp = tokio::select! {
+            _ = cancel_token.cancelled() => return Err(ProviderError::Cancelled),
+            r = self.client
+                .post(self.url("/api/pull"))
+                .json(&PullReq { model, stream: true })
+                .send() => r.map_err(|e| self.map_request_error(e))?,
+        };
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(classify_http_error(status, model, &body));
+        }
+
+        let (tx, rx) = mpsc::channel(64);
+        let model_id = model.to_string();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(crate::download::DownloadEvent::Started {
+                    model_id: model_id.clone(),
+                    total_bytes: None,
+                })
+                .await;
+
+            let mut byte_stream = resp.bytes_stream();
+            let mut buffer = Vec::new();
+            let mut last_completed = 0u64;
+
+            loop {
+                let next = tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        let _ = tx.send(crate::download::DownloadEvent::Cancelled {
+                            model_id,
+                            partial_bytes: last_completed,
+                        }).await;
+                        return;
+                    }
+                    c = byte_stream.next() => c,
+                };
+
+                let Some(chunk_res) = next else { break };
+                let bytes = match chunk_res {
+                    Ok(b) => b,
+                    Err(e) => {
+                        let _ = tx
+                            .send(crate::download::DownloadEvent::Failed {
+                                model_id,
+                                error: e.to_string(),
+                            })
+                            .await;
+                        return;
+                    }
+                };
+                buffer.extend_from_slice(&bytes);
+
+                while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
+                    let line_bytes: Vec<u8> = buffer.drain(..=pos).collect();
+                    let line = String::from_utf8_lossy(&line_bytes);
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(parsed) = serde_json::from_str::<PullChunk>(trimmed) {
+                        if let Some(err) = parsed.error {
+                            let _ = tx
+                                .send(crate::download::DownloadEvent::Failed {
+                                    model_id,
+                                    error: err,
+                                })
+                                .await;
+                            return;
+                        }
+                        if let Some(done_bytes) = parsed.completed {
+                            last_completed = done_bytes;
+                            let percent = parsed
+                                .total
+                                .filter(|&t| t > 0)
+                                .map(|t| (done_bytes as f32 / t as f32) * 100.0);
+                            let _ = tx
+                                .send(crate::download::DownloadEvent::Progress {
+                                    downloaded_bytes: done_bytes,
+                                    total_bytes: parsed.total,
+                                    percent,
+                                })
+                                .await;
+                        }
+                        if parsed.status.as_deref() == Some("success") {
+                            let _ = tx
+                                .send(crate::download::DownloadEvent::Completed {
+                                    model_id,
+                                    path: "ollama".to_string(),
+                                    total_bytes: last_completed,
+                                })
+                                .await;
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(rx)
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.config.endpoint, path)
     }

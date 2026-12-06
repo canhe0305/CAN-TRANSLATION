@@ -1,24 +1,29 @@
+mod mcp;
+
 use can_translate_core::{
     ConnectionStatus, DefaultTranslationService, Language, ModelInfo, ProviderRegistry,
     ServiceConfig, TranslationError, TranslationEvent, TranslationMode, TranslationProvider,
     TranslationRequest, TranslationResult, TranslationService,
 };
+use can_translate_platform::{detect_device_capabilities, DeviceCapabilities};
 use can_translate_providers::{
-    LiteRtBackend, LiteRtConfig, LiteRtProvider, OllamaConfig, OllamaProvider,
-    DEFAULT_OLLAMA_ENDPOINT, LITERT_PROVIDER_ID, OLLAMA_PROVIDER_ID,
+    delete_litert_model, download_model_with_progress, DownloadEvent, LiteRtBackend, LiteRtConfig,
+    LiteRtProvider, OllamaConfig, OllamaProvider, DEFAULT_OLLAMA_ENDPOINT, LITERT_PROVIDER_ID,
+    OLLAMA_PROVIDER_ID,
 };
 use clap::{Parser, Subcommand};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Parser)]
 #[command(
     name = "cantranslate",
     version,
-    about = "CAN Translate local-first CLI (aligned with CAN PDF interface conventions)"
+    about = "CAN Translate local-first CLI & MCP tool (aligned with CAN PDF interface conventions)"
 )]
 struct Cli {
     /// Emit machine-readable JSON envelope (same schema as `canpdf --json`)
@@ -51,17 +56,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Detect local provider status and installed models
+    /// Detect local provider status, host hardware tier, and installed models
     Detect,
 
-    /// List available models for the selected provider
-    Models,
+    /// Manage local models (list, recommended, pull, delete)
+    Models {
+        #[command(subcommand)]
+        action: Option<ModelAction>,
+    },
 
     /// Translate text through TranslationService (supports streaming, auto-detect, protection)
     #[command(alias = "probe-translate")]
     Translate {
-        /// Model name (e.g. "gemma-4-E2B-it.litertlm" or "qwen2.5:latest")
-        #[arg(long)]
+        /// Model name (e.g. "gemma-4-E2B-it.litertlm" or "translategemma:4b")
+        #[arg(long, default_value = "gemma-4-E2B-it.litertlm")]
         model: String,
 
         /// Source language code (default: "auto")
@@ -83,6 +91,33 @@ enum Commands {
         /// Text to translate
         text: String,
     },
+
+    /// Start an MCP (Model Context Protocol) JSON-RPC 2.0 server over stdio
+    Mcp,
+}
+
+#[derive(Subcommand)]
+enum ModelAction {
+    /// List installed models for the active provider
+    List,
+    /// Show recommended models filtered/annotated for host RAM
+    Recommended,
+    /// Explicitly download a model (LiteRT-LM via mirror/URL, or Ollama via /api/pull)
+    Pull {
+        /// Model ID (e.g. "gemma-4-E2B-it.litertlm" or "translategemma:4b")
+        model: String,
+        /// Optional explicit download URL (for .litertlm models)
+        #[arg(long)]
+        url: Option<String>,
+        /// Use HuggingFace instead of CN mirror when resolving recommended LiteRT-LM URLs
+        #[arg(long)]
+        huggingface: bool,
+    },
+    /// Delete an installed local model
+    Delete {
+        /// Model ID to delete
+        model: String,
+    },
 }
 
 /// Unified JSON envelope aligned with `CAN PDF` (`canpdf --json`).
@@ -98,8 +133,33 @@ struct JsonEnvelope<T: Serialize> {
 
 #[derive(Serialize)]
 struct DetectReport {
+    device: DeviceCapabilities,
     connection: ConnectionStatus,
     installed_models: Vec<ModelInfo>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct RecommendedCatalog {
+    models: Vec<RecommendedModelEntry>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct RecommendedModelEntry {
+    id: String,
+    display_name: String,
+    provider: String,
+    tier: String,
+    role: String,
+    min_ram_gb: u64,
+    size_bytes: u64,
+    #[serde(default)]
+    download_urls: std::collections::HashMap<String, String>,
+    notes: String,
+}
+
+fn load_recommended_catalog() -> Result<RecommendedCatalog, String> {
+    let raw = include_str!("../../../config/recommended-models.json");
+    serde_json::from_str(raw).map_err(|e| format!("解析推荐模型配置失败：{e}"))
 }
 
 fn emit_result<T: Serialize, F: FnOnce(&T)>(
@@ -154,7 +214,11 @@ fn build_ollama(endpoint: &str) -> Result<Arc<OllamaProvider>, String> {
         .map_err(|e| format_error(TranslationError::from(e)))
 }
 
-async fn run_detect(provider: &Arc<dyn TranslationProvider>) -> Result<DetectReport, String> {
+async fn run_detect(
+    provider: &Arc<dyn TranslationProvider>,
+    models_dir: &std::path::Path,
+) -> Result<DetectReport, String> {
+    let device = detect_device_capabilities(models_dir);
     let connection = provider
         .check_connection()
         .await
@@ -170,9 +234,87 @@ async fn run_detect(provider: &Arc<dyn TranslationProvider>) -> Result<DetectRep
     };
 
     Ok(DetectReport {
+        device,
         connection,
         installed_models,
     })
+}
+
+async fn run_pull_model(
+    provider_id: &str,
+    ollama: &Arc<OllamaProvider>,
+    models_dir: &std::path::Path,
+    model: String,
+    explicit_url: Option<String>,
+    use_hf: bool,
+    json_mode: bool,
+) -> Result<DownloadEvent, String> {
+    let cancel = CancellationToken::new();
+    let mut rx = if provider_id == LITERT_PROVIDER_ID {
+        let url = match explicit_url {
+            Some(u) => u,
+            None => {
+                let catalog = load_recommended_catalog()?;
+                let entry = catalog
+                    .models
+                    .into_iter()
+                    .find(|m| m.id == model && m.provider == LITERT_PROVIDER_ID)
+                    .ok_or_else(|| format!("未在推荐清单中找到 {model}，请通过 --url 指定下载地址。"))?;
+                let key = if use_hf { "huggingface" } else { "cn_mirror" };
+                entry
+                    .download_urls
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(|| format!("模型 {model} 未配置 {key} 下载地址。"))?
+            }
+        };
+        download_model_with_progress(model, url, models_dir.to_path_buf(), cancel).await
+    } else {
+        ollama
+            .pull_model(&model, cancel)
+            .await
+            .map_err(|e| format_error(TranslationError::from(e)))?
+    };
+
+    let mut final_ev: Option<DownloadEvent> = None;
+    while let Some(ev) = rx.recv().await {
+        match &ev {
+            DownloadEvent::Started { model_id, total_bytes } if !json_mode => {
+                let mb = total_bytes.map(|b| b / (1024 * 1024)).unwrap_or(0);
+                println!("开始下载 {model_id} (~{mb} MB)...");
+            }
+            DownloadEvent::Progress {
+                downloaded_bytes,
+                total_bytes,
+                percent,
+            } if !json_mode => {
+                let dl_mb = *downloaded_bytes / (1024 * 1024);
+                let tot_mb = total_bytes.map(|b| b / (1024 * 1024)).unwrap_or(0);
+                let pct = percent.unwrap_or(0.0);
+                print!("\r  进度: {dl_mb} / {tot_mb} MB ({pct:.1}%)");
+                let _ = io::stdout().flush();
+            }
+            DownloadEvent::Completed { .. } => {
+                if !json_mode {
+                    println!();
+                }
+                final_ev = Some(ev);
+                break;
+            }
+            DownloadEvent::Failed { error, .. } => {
+                if !json_mode {
+                    println!();
+                }
+                return Err(error.clone());
+            }
+            DownloadEvent::Cancelled { .. } => {
+                return Err("下载已取消。".to_string());
+            }
+            _ => {}
+        }
+    }
+
+    final_ev.ok_or_else(|| "下载流意外结束。".to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -241,9 +383,10 @@ async fn main() -> ExitCode {
         );
     };
 
+    let models_dir = cli.models_dir.clone();
     let litert_provider = Arc::new(LiteRtProvider::new(LiteRtConfig {
         library_path: cli.litert_lib,
-        models_dir: cli.models_dir,
+        models_dir: models_dir.clone(),
         cache_dir: None,
         backend,
     }));
@@ -259,7 +402,7 @@ async fn main() -> ExitCode {
 
     let active_provider: Arc<dyn TranslationProvider> = match cli.provider.as_str() {
         LITERT_PROVIDER_ID => litert_provider,
-        OLLAMA_PROVIDER_ID => ollama_provider,
+        OLLAMA_PROVIDER_ID => Arc::clone(&ollama_provider) as Arc<dyn TranslationProvider>,
         other => {
             return emit_result::<(), _>(
                 json,
@@ -270,18 +413,30 @@ async fn main() -> ExitCode {
         }
     };
 
-    let service = DefaultTranslationService::new(
+    let service = Arc::new(DefaultTranslationService::new(
         Arc::new(registry),
         ServiceConfig {
             default_provider_id: cli.provider.clone(),
+            default_model_id: Some("gemma-4-E2B-it.litertlm".to_string()),
             ..ServiceConfig::default()
         },
-    );
+    ));
 
     match cli.command {
         Commands::Detect => {
-            let res = run_detect(&active_provider).await;
+            let res = run_detect(&active_provider, &models_dir).await;
             emit_result(json, "detect", res, |report| {
+                let ram_gb = report.device.total_ram_bytes / (1024 * 1024 * 1024);
+                let disk_gb = report.device.available_disk_bytes / (1024 * 1024 * 1024);
+                println!(
+                    "Device: {}/{} | RAM: ~{} GB ({:?}) | Free Disk: ~{} GB | Default Recommended: {}",
+                    report.device.os,
+                    report.device.arch,
+                    ram_gb,
+                    report.device.memory_tier,
+                    disk_gb,
+                    report.device.recommended_default_model
+                );
                 println!("Provider: {}", report.connection.provider_id);
                 println!("Endpoint: {}", report.connection.endpoint);
                 println!(
@@ -289,9 +444,6 @@ async fn main() -> ExitCode {
                     report.connection.reachable,
                     report.connection.version.as_deref().unwrap_or("unknown")
                 );
-                if let Some(detail) = &report.connection.detail {
-                    println!("Detail: {detail}");
-                }
                 println!("Installed Models ({}):", report.installed_models.len());
                 for m in &report.installed_models {
                     let size_mb = m.size_bytes.map(|b| b / (1024 * 1024)).unwrap_or(0);
@@ -305,18 +457,75 @@ async fn main() -> ExitCode {
                 }
             })
         }
-        Commands::Models => {
-            let res = service
-                .list_models(&cli.provider)
-                .await
-                .map_err(format_error);
-            emit_result(json, "models", res, |models| {
-                println!("已发现 {} 个本地模型：", models.len());
-                for m in models {
-                    println!("  - {}", m.name);
-                }
-            })
-        }
+        Commands::Models { action } => match action.unwrap_or(ModelAction::List) {
+            ModelAction::List => {
+                let res = service
+                    .list_models(&cli.provider)
+                    .await
+                    .map_err(format_error);
+                emit_result(json, "models", res, |models| {
+                    println!("已发现 {} 个本地模型：", models.len());
+                    for m in models {
+                        println!("  - {}", m.name);
+                    }
+                })
+            }
+            ModelAction::Recommended => {
+                let res = load_recommended_catalog();
+                emit_result(json, "models-recommended", res, |cat| {
+                    println!("推荐模型清单：");
+                    for m in &cat.models {
+                        println!(
+                            "  - {} [{} | {} | min {} GB RAM]: {}",
+                            m.id, m.provider, m.tier, m.min_ram_gb, m.role
+                        );
+                    }
+                })
+            }
+            ModelAction::Pull {
+                model,
+                url,
+                huggingface,
+            } => {
+                let res = run_pull_model(
+                    &cli.provider,
+                    &ollama_provider,
+                    &models_dir,
+                    model,
+                    url,
+                    huggingface,
+                    json,
+                )
+                .await;
+                emit_result(json, "models-pull", res, |ev| {
+                    if let DownloadEvent::Completed {
+                        model_id,
+                        path,
+                        total_bytes,
+                    } = ev
+                    {
+                        println!(
+                            "下载完成：{model_id} -> {path} ({} MB)",
+                            total_bytes / (1024 * 1024)
+                        );
+                    }
+                })
+            }
+            ModelAction::Delete { model } => {
+                let res = if cli.provider == LITERT_PROVIDER_ID {
+                    delete_litert_model(&models_dir, &model).map(|_| model.clone())
+                } else {
+                    ollama_provider
+                        .delete_model(&model)
+                        .await
+                        .map(|_| model.clone())
+                        .map_err(|e| format_error(TranslationError::from(e)))
+                };
+                emit_result(json, "models-delete", res, |id| {
+                    println!("已删除模型：{id}");
+                })
+            }
+        },
         Commands::Translate {
             model,
             from,
@@ -348,6 +557,16 @@ async fn main() -> ExitCode {
                     result.provider_id, result.model_id, detected, result.duration_ms
                 );
             })
+        }
+        Commands::Mcp => {
+            mcp::run_mcp_stdio(
+                service,
+                cli.provider,
+                Some("gemma-4-E2B-it.litertlm".to_string()),
+                &models_dir,
+            )
+            .await;
+            ExitCode::SUCCESS
         }
     }
 }

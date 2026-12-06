@@ -6,8 +6,8 @@ CAN Translate 是一款基于 Rust 核心、本地优先（Local-first）、供�
 
 ## 当前阶段
 
-- **当前里程碑**：已完成 `M1`（Translation Core）及纯 Rust **`LiteRtProvider`**（直连 LiteRT-LM C ABI `1.1.0`，零 Python 依赖，已在本机 RTX 4080 + `gemma-4-E2B-it.litertlm` 实测通过）。
-- **下一步**：`M2`（模型下载进度与取消、设备内存检测 8GB/16GB+ 分层推荐、`cantranslate mcp` 对齐 `CAN PDF`）。
+- **当前里程碑**：`M2` 已完成（`can-translate-platform` 硬件探测、模型断点下载/取消/删除、外置推荐清单 v2、对齐 `CAN PDF` 的 `cantranslate mcp` 服务）。
+- **下一步**：`M3`（`can-translate-storage` SQLite 历史/设置持久化 + 系统凭据管理 + OpenAI Compatible & Anthropic 云端 Provider）。
 
 ## 工程结构
 
