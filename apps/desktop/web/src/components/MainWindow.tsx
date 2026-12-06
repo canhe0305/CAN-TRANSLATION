@@ -7,9 +7,11 @@ import {
   cancelTranslation,
   getDeviceAndProviders,
   getSettingsSnapshot,
+  getWarmupStatus,
   LANGUAGES,
   listModels,
   MODES,
+  openSubtitleWindow,
   saveGeneralSettings,
   startTranslation,
   triggerQuickTranslate,
@@ -21,6 +23,7 @@ import type {
   HistoryRecord,
   ModelInfo,
   TranslationMode,
+  WarmupStatus,
 } from "../types";
 import { HistoryDrawer } from "./HistoryDrawer";
 import { SettingsModal, type SettingsTabId } from "./SettingsModal";
@@ -47,6 +50,7 @@ export function MainWindow() {
   const [settings, setSettings] = useState<AppSettingsSnapshot | null>(null);
   const [litertModels, setLitertModels] = useState<ModelInfo[]>([]);
   const [ollamaModels, setOllamaModels] = useState<ModelInfo[]>([]);
+  const [warmup, setWarmup] = useState<WarmupStatus | null>(null);
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -61,17 +65,19 @@ export function MainWindow() {
 
   const refreshState = useCallback(async () => {
     try {
-      const [info, snap, lrt, oll] = await Promise.all([
+      const [info, snap, lrt, oll, wu] = await Promise.all([
         getDeviceAndProviders(),
         getSettingsSnapshot(),
         listModels("litert").catch(() => []),
         listModels("ollama").catch(() => []),
+        getWarmupStatus().catch(() => null),
       ]);
       setDevice(info.device);
       setProviders(info.providers);
       setSettings(snap);
       setLitertModels(lrt);
       setOllamaModels(oll);
+      if (wu) setWarmup(wu);
       setProviderId(snap.default_provider);
       setModelId(snap.default_model);
       setMode(snap.default_mode);
@@ -82,11 +88,15 @@ export function MainWindow() {
 
   useEffect(() => {
     void refreshState();
-    const unlisten = listen<{ text: string }>("main:load-text", (ev) => {
+    const unlistenText = listen<{ text: string }>("main:load-text", (ev) => {
       setSourceText(ev.payload.text);
     });
+    const unlistenWarmup = listen<WarmupStatus>("litert:warmup", (ev) => {
+      setWarmup(ev.payload);
+    });
     return () => {
-      void unlisten.then((fn) => fn());
+      void unlistenText.then((fn) => fn());
+      void unlistenWarmup.then((fn) => fn());
     };
   }, [refreshState]);
 
@@ -212,6 +222,13 @@ export function MainWindow() {
       <header className="cans-titlebar">
         <span className="cans-wordmark">CAN TRANSLATE</span>
         <div className="cans-header-actions">
+          <button
+            className="cans-icon-btn"
+            title="打开悬浮双语同声传译字幕条（支持系统声音内录与麦克风，纯离线 Gemma 4 音频直译）"
+            onClick={() => void openSubtitleWindow()}
+          >
+            同声传译
+          </button>
           <button
             className="cans-icon-btn"
             title={
@@ -396,7 +413,11 @@ export function MainWindow() {
 
             <span
               className="cans-pill"
-              title="当前生效引擎与模型（与设置实时同步）；点击进入配置"
+              title={
+                providerId === "litert" && warmup?.detail
+                  ? warmup.detail
+                  : "当前生效引擎与模型（与设置实时同步）；点击进入配置"
+              }
               onClick={() =>
                 openSettingsTab(
                   providerId === "openai" || providerId === "anthropic" ? "providers" : "models",
@@ -404,8 +425,30 @@ export function MainWindow() {
               }
               style={{ cursor: "pointer" }}
             >
-              <span className={`cans-dot ${isOnline ? "" : "offline"}`} />
-              {isOnline ? "就绪" : "未就绪"}
+              <span
+                className={`cans-dot ${
+                  providerId === "litert"
+                    ? warmup?.status === "ready"
+                      ? ""
+                      : "offline"
+                    : isOnline
+                      ? ""
+                      : "offline"
+                }`}
+              />
+              {providerId === "litert"
+                ? warmup?.status === "warming"
+                  ? "预热显存中..."
+                  : warmup?.status === "ready"
+                    ? "已常驻显存"
+                    : warmup?.status === "error"
+                      ? "预热失败"
+                      : isOnline
+                        ? "就绪"
+                        : "未就绪"
+                : isOnline
+                  ? "就绪"
+                  : "未就绪"}
             </span>
 
             <select

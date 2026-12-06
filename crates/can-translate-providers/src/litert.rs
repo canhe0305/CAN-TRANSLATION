@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use base64::Engine as _;
 use can_translate_core::{
     ConnectionStatus, ErrorCode, ModelInfo, PreparedTranslationRequest, ProviderError,
     ProviderKind, TranslationError, TranslationEvent, TranslationProvider, TranslationResult,
@@ -340,6 +341,168 @@ impl LiteRtProvider {
         }
     }
 
+    pub fn loaded_model_id(&self) -> Option<String> {
+        self.engine_lock.try_lock().ok().and_then(|g| {
+            g.as_ref().and_then(|e| {
+                e.model_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_string())
+            })
+        })
+    }
+
+    /// Pre-load the LiteRT-LM runtime and compile/load the model into GPU/CPU memory
+    /// so the very first translation has near-zero cold-start latency.
+    pub async fn warmup(&self, model_id: &str) -> Result<u64, ProviderError> {
+        let start = Instant::now();
+        let api = self.get_or_load_api()?;
+        let model_path = self.resolve_model_path(model_id)?;
+        let backend = self.config.backend;
+        let cache_dir = self.config.cache_dir.clone();
+
+        let mut engine_guard = self.engine_lock.lock().await;
+        let needs_load = match engine_guard.as_ref() {
+            Some(existing) => existing.model_path != model_path || existing.backend != backend,
+            None => true,
+        };
+
+        if needs_load {
+            *engine_guard = None;
+            let loaded = tokio::task::spawn_blocking(move || {
+                create_engine_blocking(&api, &model_path, backend, cache_dir.as_deref())
+            })
+            .await
+            .map_err(|e| ProviderError::InvalidResponse {
+                detail: format!("LiteRT-LM warmup task join error: {e}"),
+            })??;
+            *engine_guard = Some(loaded);
+        }
+
+        Ok(start.elapsed().as_millis() as u64)
+    }
+
+    /// Translate a 16 kHz mono WAV audio clip directly via Gemma 4's native audio encoder
+    /// inside LiteRT-LM (zero extra ASR model required). Returns `(source_transcript, translation, duration_ms)`.
+    pub async fn translate_audio_wav(
+        &self,
+        model_id: &str,
+        wav_bytes: &[u8],
+        target_language: &str,
+    ) -> Result<(String, String, u64), ProviderError> {
+        let start = Instant::now();
+        let api = self.get_or_load_api()?;
+        let model_path = self.resolve_model_path(model_id)?;
+        let backend = self.config.backend;
+        let cache_dir = self.config.cache_dir.clone();
+
+        let mut engine_guard = self.engine_lock.lock().await;
+        let needs_load = match engine_guard.as_ref() {
+            Some(existing) => existing.model_path != model_path || existing.backend != backend,
+            None => true,
+        };
+        if needs_load {
+            *engine_guard = None;
+            let loaded = tokio::task::spawn_blocking({
+                let api = Arc::clone(&api);
+                let model_path = model_path.clone();
+                move || create_engine_blocking(&api, &model_path, backend, cache_dir.as_deref())
+            })
+            .await
+            .map_err(|e| ProviderError::InvalidResponse {
+                detail: format!("LiteRT-LM audio engine join error: {e}"),
+            })??;
+            *engine_guard = Some(loaded);
+        }
+
+        let engine_ref = engine_guard
+            .as_ref()
+            .ok_or_else(|| ProviderError::InvalidResponse {
+                detail: "LiteRT-LM engine missing after warmup".to_string(),
+            })?;
+
+        let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
+        let target_label = match target_language {
+            "zh-CN" => "Simplified Chinese",
+            "zh-TW" => "Traditional Chinese",
+            "en" => "English",
+            "ja" => "Japanese",
+            "ko" => "Korean",
+            "fr" => "French",
+            "de" => "German",
+            "es" => "Spanish",
+            other => other,
+        };
+
+        let system_prompt = format!(
+            "You are a real-time meeting simultaneous interpreter. \
+             Listen to the audio clip. If it contains only silence, noise, or no intelligible speech, output exactly: SILENCE\n\
+             Otherwise, transcribe the speech accurately and translate it into {target_label}. \
+             Output ONLY two lines in this exact format with no extra commentary:\n\
+             SRC: <transcribed speech>\n\
+             DST: <{target_label} translation>"
+        );
+        let user_json = serde_json::json!({
+            "role": "user",
+            "content": [
+                { "type": "audio", "blob": b64 },
+                { "type": "text", "text": format!("Transcribe and translate this speech into {target_label}.") }
+            ]
+        })
+        .to_string();
+        let user_c = to_cstring(&user_json)?;
+
+        let conv = create_conversation_blocking(&api, engine_ref, &system_prompt)?;
+        let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<RawChunkEvent>();
+        let cb_ptr = SendCallbackPtr::new(CallbackContext {
+            api: Arc::clone(&api),
+            tx: raw_tx,
+        });
+
+        let send_status = unsafe {
+            (api.conversation_send_message_stream)(
+                conv.ptr,
+                user_c.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                on_stream_chunk,
+                cb_ptr.as_void(),
+            )
+        };
+        if send_status != 0 {
+            let err = api.last_error();
+            unsafe { cb_ptr.free() };
+            conv.wait_and_delete();
+            return Err(ProviderError::InvalidResponse {
+                detail: format!("audio send_message_stream failed ({send_status}): {err}"),
+            });
+        }
+
+        let mut full = String::new();
+        while let Some(ev) = raw_rx.recv().await {
+            match ev {
+                RawChunkEvent::Text(t) => full.push_str(&t),
+                RawChunkEvent::Final => break,
+                RawChunkEvent::Error(e) => {
+                    conv.wait_and_delete();
+                    unsafe { cb_ptr.free() };
+                    return Err(ProviderError::InvalidResponse { detail: e });
+                }
+            }
+        }
+        conv.wait_and_delete();
+        unsafe { cb_ptr.free() };
+
+        let elapsed = start.elapsed().as_millis() as u64;
+        let trimmed = full.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("SILENCE") {
+            return Ok((String::new(), String::new(), elapsed));
+        }
+
+        let (src, dst) = parse_bilingual_lines(trimmed);
+        Ok((src, dst, elapsed))
+    }
+
     fn resolve_library_path(&self) -> Option<PathBuf> {
         let filename = platform_lib_filename();
         if let Some(explicit) = &self.config.library_path {
@@ -492,6 +655,10 @@ struct SendCallbackPtr(*mut CallbackContext);
 unsafe impl Send for SendCallbackPtr {}
 
 impl SendCallbackPtr {
+    fn new(ctx: CallbackContext) -> Self {
+        Self(Box::into_raw(Box::new(ctx)))
+    }
+
     fn as_void(&self) -> *mut c_void {
         self.0 as *mut c_void
     }
@@ -567,45 +734,75 @@ fn create_engine_blocking(
 ) -> Result<LoadedEngine, ProviderError> {
     let model_c = to_cstring(&model_path.to_string_lossy())?;
     let backend_c = to_cstring(backend.as_str())?;
+    let audio_cpu_c = to_cstring("cpu")?;
 
-    unsafe {
-        let mut settings: *mut LiteRtLmEngineSettings = std::ptr::null_mut();
-        let st = (api.engine_settings_create)(
-            model_c.as_ptr(),
-            backend_c.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            &mut settings,
-        );
-        if st != 0 || settings.is_null() {
-            return Err(ProviderError::InvalidResponse {
-                detail: format!("engine_settings_create failed ({st}): {}", api.last_error()),
-            });
-        }
-
-        if let Some(dir) = cache_dir {
-            let _ = std::fs::create_dir_all(dir);
-            if let Ok(dir_c) = to_cstring(&dir.to_string_lossy()) {
-                let _ = (api.engine_settings_set_cache_dir)(settings, dir_c.as_ptr());
+    // Try initializing with audio encoder ("cpu") so Gemma 4 E2B/E4B can also run
+    // real-time meeting speech translation; gracefully fall back to text-only if unsupported.
+    let try_create = |with_audio: bool| -> Result<LoadedEngine, ProviderError> {
+        unsafe {
+            let mut settings: *mut LiteRtLmEngineSettings = std::ptr::null_mut();
+            let audio_ptr = if with_audio {
+                audio_cpu_c.as_ptr()
+            } else {
+                std::ptr::null()
+            };
+            let st = (api.engine_settings_create)(
+                model_c.as_ptr(),
+                backend_c.as_ptr(),
+                std::ptr::null(),
+                audio_ptr,
+                &mut settings,
+            );
+            if st != 0 || settings.is_null() {
+                return Err(ProviderError::InvalidResponse {
+                    detail: format!("engine_settings_create failed ({st}): {}", api.last_error()),
+                });
             }
+
+            if let Some(dir) = cache_dir {
+                let _ = std::fs::create_dir_all(dir);
+                if let Ok(dir_c) = to_cstring(&dir.to_string_lossy()) {
+                    let _ = (api.engine_settings_set_cache_dir)(settings, dir_c.as_ptr());
+                }
+            }
+
+            let mut engine_ptr: *mut LiteRtLmEngine = std::ptr::null_mut();
+            let st2 = (api.engine_create)(settings, &mut engine_ptr);
+            (api.engine_settings_delete)(settings);
+
+            if st2 != 0 || engine_ptr.is_null() {
+                return Err(ProviderError::InvalidResponse {
+                    detail: format!("engine_create failed ({st2}): {}", api.last_error()),
+                });
+            }
+
+            Ok(LoadedEngine {
+                model_path: model_path.to_path_buf(),
+                backend,
+                ptr: engine_ptr,
+                api: Arc::clone(api),
+            })
         }
+    };
 
-        let mut engine_ptr: *mut LiteRtLmEngine = std::ptr::null_mut();
-        let st2 = (api.engine_create)(settings, &mut engine_ptr);
-        (api.engine_settings_delete)(settings);
+    try_create(true).or_else(|_| try_create(false))
+}
 
-        if st2 != 0 || engine_ptr.is_null() {
-            return Err(ProviderError::InvalidResponse {
-                detail: format!("engine_create failed ({st2}): {}", api.last_error()),
-            });
+fn parse_bilingual_lines(raw: &str) -> (String, String) {
+    let mut src = String::new();
+    let mut dst = String::new();
+    for line in raw.lines() {
+        let l = line.trim();
+        if let Some(rest) = l.strip_prefix("SRC:").or_else(|| l.strip_prefix("src:")) {
+            src = rest.trim().to_string();
+        } else if let Some(rest) = l.strip_prefix("DST:").or_else(|| l.strip_prefix("dst:")) {
+            dst = rest.trim().to_string();
         }
-
-        Ok(LoadedEngine {
-            model_path: model_path.to_path_buf(),
-            backend,
-            ptr: engine_ptr,
-            api: Arc::clone(api),
-        })
+    }
+    if dst.is_empty() {
+        (String::new(), raw.trim().to_string())
+    } else {
+        (src, dst)
     }
 }
 

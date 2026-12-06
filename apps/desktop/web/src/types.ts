@@ -130,3 +130,18 @@ export interface QuickPayload {
   text: string;
   capture_mode: "selection" | "clipboard" | "manual";
 }
+
+export interface WarmupStatus {
+  status: "idle" | "warming" | "ready" | "error";
+  model_id: string;
+  duration_ms?: number | null;
+  detail?: string | null;
+}
+
+export interface SubtitleSegment {
+  id: string;
+  source_text: string;
+  translated_text: string;
+  duration_ms: number;
+  timestamp: string;
+}

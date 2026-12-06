@@ -1,4 +1,7 @@
+mod audio_capture;
 mod quick_capture;
+
+use audio_capture::{AudioCaptureEvent, AudioSource};
 
 use can_translate_core::{
     ConnectionStatus, DefaultTranslationService, Language, ModelInfo, ProviderRegistry,
@@ -16,6 +19,7 @@ use can_translate_storage::{CredentialStore, HistoryRecord, LocalStorage, OsCred
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::ipc::Channel;
 use tauri::{Emitter, Manager, State};
@@ -85,6 +89,23 @@ pub struct TranslateRequestDto {
     pub model_id: Option<String>,
 }
 
+#[derive(Serialize, Clone)]
+pub struct WarmupStatus {
+    pub status: String,
+    pub model_id: String,
+    pub duration_ms: Option<u64>,
+    pub detail: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct SubtitleSegmentPayload {
+    pub id: String,
+    pub source_text: String,
+    pub translated_text: String,
+    pub duration_ms: u64,
+    pub timestamp: String,
+}
+
 struct AppState {
     storage: LocalStorage,
     creds: OsCredentialStore,
@@ -94,6 +115,8 @@ struct AppState {
     active_translations: Arc<Mutex<HashMap<String, Arc<DefaultTranslationService>>>>,
     active_downloads: Arc<Mutex<HashMap<String, CancellationToken>>>,
     shortcut_status: Mutex<(bool, Option<String>)>,
+    warmup_status: Arc<Mutex<WarmupStatus>>,
+    live_stop: Arc<Mutex<Option<Arc<AtomicBool>>>>,
 }
 
 impl AppState {
@@ -104,19 +127,27 @@ impl AppState {
 
         let default_models_dir = app_data_dir.join("models");
         let eval_models_dir = PathBuf::from(r"d:\AI CODING\litertlm-evaluation\models");
-        let models_dir = if !has_litert_models(&default_models_dir) && has_litert_models(&eval_models_dir) {
-            eval_models_dir
+        let using_eval_dir = !has_litert_models(&default_models_dir) && has_litert_models(&eval_models_dir);
+        let (models_dir, cache_dir) = if using_eval_dir {
+            // Reuse pre-compiled GPU weight/program caches already alongside the .litertlm files.
+            (eval_models_dir, None)
         } else {
             let _ = std::fs::create_dir_all(&default_models_dir);
-            default_models_dir
+            (default_models_dir, Some(app_data_dir.join("litert-cache")))
         };
 
         let litert = Arc::new(LiteRtProvider::new(LiteRtConfig {
             library_path: None,
             models_dir: models_dir.clone(),
-            cache_dir: Some(app_data_dir.join("litert-cache")),
+            cache_dir,
             backend: LiteRtBackend::Gpu,
         }));
+
+        let initial_model = storage
+            .get_setting("general.default_model")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string());
 
         let state = Self {
             storage,
@@ -127,6 +158,13 @@ impl AppState {
             active_translations: Arc::new(Mutex::new(HashMap::new())),
             active_downloads: Arc::new(Mutex::new(HashMap::new())),
             shortcut_status: Mutex::new((false, None)),
+            warmup_status: Arc::new(Mutex::new(WarmupStatus {
+                status: "idle".to_string(),
+                model_id: initial_model,
+                duration_ms: None,
+                detail: None,
+            })),
+            live_stop: Arc::new(Mutex::new(None)),
         };
         state.rebuild_registry();
         Ok(state)
@@ -580,7 +618,193 @@ fn get_settings_snapshot(state: State<'_, AppState>) -> Result<AppSettingsSnapsh
 }
 
 #[tauri::command]
+fn get_warmup_status(state: State<'_, AppState>) -> WarmupStatus {
+    state
+        .warmup_status
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or(WarmupStatus {
+            status: "idle".to_string(),
+            model_id: DEFAULT_MODEL_ID.to_string(),
+            duration_ms: None,
+            detail: None,
+        })
+}
+
+fn spawn_litert_warmup(app: tauri::AppHandle, litert: Arc<LiteRtProvider>, warmup_status: Arc<Mutex<WarmupStatus>>, model_id: String) {
+    if !model_id.ends_with(".litertlm") {
+        return;
+    }
+    let warming = WarmupStatus {
+        status: "warming".to_string(),
+        model_id: model_id.clone(),
+        duration_ms: None,
+        detail: Some("正在后台预热模型至显存...".to_string()),
+    };
+    if let Ok(mut g) = warmup_status.lock() {
+        *g = warming.clone();
+    }
+    let _ = app.emit("litert:warmup", warming);
+
+    tauri::async_runtime::spawn(async move {
+        let next = match litert.warmup(&model_id).await {
+            Ok(ms) => WarmupStatus {
+                status: "ready".to_string(),
+                model_id,
+                duration_ms: Some(ms),
+                detail: Some(format!("已常驻显存 ({ms} ms)")),
+            },
+            Err(err) => WarmupStatus {
+                status: "error".to_string(),
+                model_id,
+                duration_ms: None,
+                detail: Some(err.to_string()),
+            },
+        };
+        if let Ok(mut g) = warmup_status.lock() {
+            *g = next.clone();
+        }
+        let _ = app.emit("litert:warmup", next);
+    });
+}
+
+#[tauri::command]
+fn open_subtitle_window(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("subtitle") {
+        let _ = win.unminimize();
+        let _ = win.set_always_on_top(true);
+        win.show().map_err(|e| e.to_string())?;
+        let _ = win.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn subtitle_hide(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    stop_live_interpret_inner(&state);
+    if let Some(win) = app.get_webview_window("subtitle") {
+        win.hide().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn stop_live_interpret_inner(state: &AppState) {
+    if let Ok(mut guard) = state.live_stop.lock() {
+        if let Some(flag) = guard.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+#[tauri::command]
+fn stop_live_interpret(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    stop_live_interpret_inner(&state);
+    let _ = app.emit("subtitle:state", serde_json::json!({ "running": false }));
+    Ok(())
+}
+
+#[tauri::command]
+fn start_live_interpret(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    source: String,
+    target_language: String,
+    model_id: Option<String>,
+) -> Result<(), String> {
+    stop_live_interpret_inner(&state);
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut guard) = state.live_stop.lock() {
+        *guard = Some(Arc::clone(&stop_flag));
+    }
+
+    let resolved_model = model_id
+        .filter(|m| m.ends_with(".litertlm"))
+        .or_else(|| {
+            state
+                .storage
+                .get_setting("general.default_model")
+                .ok()
+                .flatten()
+                .filter(|m| m.ends_with(".litertlm"))
+        })
+        .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string());
+
+    let audio_source = AudioSource::from_str(&source);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AudioCaptureEvent>();
+    audio_capture::spawn_capture(audio_source, Arc::clone(&stop_flag), tx);
+
+    let litert = Arc::clone(&state.litert);
+    let _ = app.emit(
+        "subtitle:state",
+        serde_json::json!({
+            "running": true,
+            "source": source,
+            "target_language": target_language,
+            "model_id": resolved_model,
+        }),
+    );
+
+    tauri::async_runtime::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            match ev {
+                AudioCaptureEvent::Level(level) => {
+                    let _ = app.emit("subtitle:level", level);
+                }
+                AudioCaptureEvent::Error(err) => {
+                    let _ = app.emit("subtitle:error", err);
+                    stop_flag.store(true, Ordering::Relaxed);
+                    break;
+                }
+                AudioCaptureEvent::SpeechWav(wav) => {
+                    let _ = app.emit("subtitle:processing", true);
+                    match litert
+                        .translate_audio_wav(&resolved_model, &wav, &target_language)
+                        .await
+                    {
+                        Ok((src, dst, ms)) => {
+                            if !dst.trim().is_empty() {
+                                let payload = SubtitleSegmentPayload {
+                                    id: Uuid::new_v4().to_string(),
+                                    source_text: src,
+                                    translated_text: dst,
+                                    duration_ms: ms,
+                                    timestamp: format_hhmmss(),
+                                };
+                                let _ = app.emit("subtitle:segment", payload);
+                            }
+                        }
+                        Err(err) => {
+                            let _ = app.emit("subtitle:error", err.to_string());
+                        }
+                    }
+                    let _ = app.emit("subtitle:processing", false);
+                }
+            }
+        }
+        let _ = app.emit("subtitle:state", serde_json::json!({ "running": false }));
+    });
+
+    Ok(())
+}
+
+fn format_hhmmss() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let h = (secs / 3600) % 24;
+    let m = (secs / 60) % 60;
+    let s = secs % 60;
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+#[tauri::command]
 fn save_general_settings(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     default_provider: String,
     default_model: String,
@@ -603,6 +827,14 @@ fn save_general_settings(
         if history_enabled { "true" } else { "false" },
     )?;
     state.rebuild_registry();
+    if default_provider == LITERT_PROVIDER_ID && default_model.ends_with(".litertlm") {
+        spawn_litert_warmup(
+            app,
+            Arc::clone(&state.litert),
+            Arc::clone(&state.warmup_status),
+            default_model,
+        );
+    }
     Ok(())
 }
 
@@ -778,7 +1010,32 @@ pub fn run() {
                     }
                 }
             }
+            let initial_provider = state
+                .storage
+                .get_setting("general.default_provider")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string());
+            let initial_model = state
+                .storage
+                .get_setting("general.default_model")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string());
+
+            let litert_for_warmup = Arc::clone(&state.litert);
+            let warmup_for_task = Arc::clone(&state.warmup_status);
+
             app.manage(state);
+
+            if initial_provider == LITERT_PROVIDER_ID && initial_model.ends_with(".litertlm") {
+                spawn_litert_warmup(
+                    app.handle().clone(),
+                    litert_for_warmup,
+                    warmup_for_task,
+                    initial_model,
+                );
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -802,6 +1059,11 @@ pub fn run() {
             save_cloud_provider,
             update_global_shortcut,
             trigger_quick_translate,
+            get_warmup_status,
+            open_subtitle_window,
+            subtitle_hide,
+            start_live_interpret,
+            stop_live_interpret,
             list_history,
             delete_history_item,
             clear_all_history,

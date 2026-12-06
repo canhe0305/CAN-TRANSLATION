@@ -172,6 +172,34 @@ export function triggerQuickTranslate(text?: string): Promise<void> {
   return invoke("trigger_quick_translate", { text: text || null });
 }
 
+export function getWarmupStatus(): Promise<import("./types").WarmupStatus> {
+  return invoke("get_warmup_status");
+}
+
+export function openSubtitleWindow(): Promise<void> {
+  return invoke("open_subtitle_window");
+}
+
+export function subtitleHide(): Promise<void> {
+  return invoke("subtitle_hide");
+}
+
+export function startLiveInterpret(
+  source: "loopback" | "mic",
+  targetLanguage: string,
+  modelId?: string,
+): Promise<void> {
+  return invoke("start_live_interpret", {
+    source,
+    targetLanguage,
+    modelId: modelId || null,
+  });
+}
+
+export function stopLiveInterpret(): Promise<void> {
+  return invoke("stop_live_interpret");
+}
+
 export function listHistory(query?: string): Promise<HistoryRecord[]> {
   return invoke("list_history", { query: query || null });
 }
