@@ -6,6 +6,9 @@ node_modules/
 dist/
 apps/desktop/web/dist/
 apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/resources/*.dll
+apps/desktop/src-tauri/resources/*.dylib
+apps/desktop/src-tauri/resources/*.so
 runtime/
 
 # Local databases, logs, and internal dev/test notes

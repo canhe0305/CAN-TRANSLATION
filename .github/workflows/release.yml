@@ -67,6 +67,35 @@ jobs:
       - name: Build CAN Translate CLI
         run: cargo build --release -p can-translate-cli --target ${{ matrix.target }}
 
+      - name: Stage LiteRT-LM runtime (Windows x64)
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "tmp_rt" | Out-Null
+          python -m pip download --no-deps --only-binary=:all: litert-lm==0.20.1 -d tmp_rt
+          $whl = Get-ChildItem "tmp_rt\litert_lm-*.whl" | Select-Object -First 1
+          if (-not $whl) { throw "Failed to download litert-lm wheel" }
+          Copy-Item $whl.FullName "tmp_rt\litert_lm.zip" -Force
+          Expand-Archive -Path "tmp_rt\litert_lm.zip" -DestinationPath "tmp_rt\unpacked" -Force
+          foreach ($dll in @("litert-lm.dll", "dxcompiler.dll", "dxil.dll")) {
+            $src = "tmp_rt\unpacked\litert_lm\$dll"
+            if (Test-Path $src) {
+              Copy-Item $src "apps/desktop/src-tauri/resources/$dll" -Force
+            }
+          }
+          Remove-Item "tmp_rt" -Recurse -Force
+          Get-ChildItem "apps/desktop/src-tauri/resources"
+
+      - name: Stage LiteRT-LM runtime (macOS arm64)
+        if: matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        run: |
+          mkdir -p tmp_rt
+          curl -fSL "https://github.com/google-ai-edge/LiteRT-LM/releases/download/v0.20.1/litert_lm_c_api-1.1.0.zip" -o tmp_rt/litert_lm_c_api.zip
+          unzip -j tmp_rt/litert_lm_c_api.zip "lib/macos_arm64/liblitert-lm.dylib" -d apps/desktop/src-tauri/resources/
+          rm -rf tmp_rt
+          ls -lh apps/desktop/src-tauri/resources/
+
       - name: Build Tauri Desktop bundles
         working-directory: apps/desktop/src-tauri
         env:
@@ -81,6 +110,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "apps/desktop/src-tauri/target/${{ matrix.target }}/release/can-translate.exe" $stage -Force
           Copy-Item "target/${{ matrix.target }}/release/cantranslate.exe" $stage -Force
+          Copy-Item "apps/desktop/src-tauri/resources/*.dll" $stage -Force -ErrorAction SilentlyContinue
           Copy-Item "README.md","LICENSES.md" $stage -Force
           New-Item -ItemType File -Force -Path "$stage/portable" | Out-Null
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/CAN-Translate-windows-x64-portable.zip" -CompressionLevel Optimal

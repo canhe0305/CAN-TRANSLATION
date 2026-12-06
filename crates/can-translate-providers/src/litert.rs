@@ -899,9 +899,24 @@ impl LiteRtProvider {
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                let candidate = dir.join(filename);
-                if candidate.exists() {
-                    return Some(candidate);
+                for candidate in [
+                    dir.join(filename),
+                    dir.join("resources").join(filename),
+                ] {
+                    if candidate.exists() {
+                        return Some(candidate);
+                    }
+                }
+                // macOS .app bundle: Contents/MacOS/<exe> -> Contents/Resources/<dylib>
+                if let Some(contents_dir) = dir.parent() {
+                    for candidate in [
+                        contents_dir.join("Resources").join(filename),
+                        contents_dir.join("Resources").join("resources").join(filename),
+                    ] {
+                        if candidate.exists() {
+                            return Some(candidate);
+                        }
+                    }
                 }
             }
         }
