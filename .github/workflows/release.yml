@@ -72,18 +72,21 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "tmp_rt" | Out-Null
-          python -m pip download --no-deps --only-binary=:all: litert-lm==0.20.1 -d tmp_rt
-          $whl = Get-ChildItem "tmp_rt\litert_lm-*.whl" | Select-Object -First 1
-          if (-not $whl) { throw "Failed to download litert-lm wheel" }
-          Copy-Item $whl.FullName "tmp_rt\litert_lm.zip" -Force
-          Expand-Archive -Path "tmp_rt\litert_lm.zip" -DestinationPath "tmp_rt\unpacked" -Force
+          python -m pip download --no-deps --only-binary=:all: litert-lm-api==0.20.1 -d tmp_rt
+          $whl = Get-ChildItem "tmp_rt\litert_lm_api-*.whl" | Select-Object -First 1
+          if (-not $whl) { throw "Failed to download litert-lm-api wheel" }
+          Copy-Item $whl.FullName "tmp_rt\litert_lm_api.zip" -Force
+          Expand-Archive -Path "tmp_rt\litert_lm_api.zip" -DestinationPath "tmp_rt\unpacked" -Force
           foreach ($dll in @("litert-lm.dll", "dxcompiler.dll", "dxil.dll")) {
-            $src = "tmp_rt\unpacked\litert_lm\$dll"
-            if (Test-Path $src) {
-              Copy-Item $src "apps/desktop/src-tauri/resources/$dll" -Force
+            $found = Get-ChildItem "tmp_rt\unpacked" -Recurse -Filter $dll | Select-Object -First 1
+            if ($found) {
+              Copy-Item $found.FullName "apps/desktop/src-tauri/resources/$dll" -Force
             }
           }
           Remove-Item "tmp_rt" -Recurse -Force
+          if (-not (Test-Path "apps/desktop/src-tauri/resources/litert-lm.dll")) {
+            throw "litert-lm.dll was not staged into resources!"
+          }
           Get-ChildItem "apps/desktop/src-tauri/resources"
 
       - name: Stage LiteRT-LM runtime (macOS arm64)
