@@ -241,7 +241,14 @@ export function MainWindow() {
   return (
     <div className="cans-shell">
       <header className="cans-titlebar">
-        <span className="cans-wordmark">CAN TRANSLATE</span>
+        <span className="cans-wordmark" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+          <img
+            src="/logo.png"
+            alt="CAN Translate"
+            style={{ width: 20, height: 20, borderRadius: 5, objectFit: "cover", flexShrink: 0 }}
+          />
+          <span>CAN TRANSLATE</span>
+        </span>
         <div className="cans-header-actions">
           <button
             className="cans-icon-btn"

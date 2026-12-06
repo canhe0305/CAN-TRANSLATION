@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="apps/desktop/src-tauri/icons/128x128@2x.png" alt="CAN Translate Logo" width="96" height="96" />
+</p>
+
 # CAN Translate
 
 **Anything you read, in your language.**
