@@ -55,22 +55,27 @@ pub fn build_prepared_request(
     }
 
     let effective_context = context_override.unwrap_or_else(|| request.effective_context());
+    let directive = format!(
+        "Translate to {target_desc} (output ONLY the single best translation, no options, no pinyin, no explanations):"
+    );
     let user_prompt = match effective_context {
-        TranslationContext::None => masked_source_text.to_string(),
+        TranslationContext::None => format!("{directive}\n{masked_source_text}"),
         TranslationContext::UserContext(ctx) => {
             let bounded = truncate_context(&ctx, MAX_CONTEXT_CHARS);
             if bounded.is_empty() {
-                masked_source_text.to_string()
+                format!("{directive}\n{masked_source_text}")
             } else {
-                format!("Context (do not translate):\n{bounded}\n\nText:\n{masked_source_text}")
+                format!("Context (do not translate):\n{bounded}\n\n{directive}\n{masked_source_text}")
             }
         }
         TranslationContext::PreviousText(prev) => {
             let bounded = truncate_context(&prev, MAX_CONTEXT_CHARS);
             if bounded.is_empty() {
-                masked_source_text.to_string()
+                format!("{directive}\n{masked_source_text}")
             } else {
-                format!("Preceding translated context (do not translate):\n{bounded}\n\nText:\n{masked_source_text}")
+                format!(
+                    "Preceding translated context (do not translate):\n{bounded}\n\n{directive}\n{masked_source_text}"
+                )
             }
         }
     };
