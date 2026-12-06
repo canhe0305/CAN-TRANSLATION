@@ -14,7 +14,7 @@ import {
   openSubtitleWindow,
   saveGeneralSettings,
   startTranslation,
-  triggerQuickTranslate,
+  switchToQuickFromMain,
 } from "../tauri";
 import type {
   AppSettingsSnapshot,
@@ -88,8 +88,9 @@ export function MainWindow() {
 
   useEffect(() => {
     void refreshState();
-    const unlistenText = listen<{ text: string }>("main:load-text", (ev) => {
-      setSourceText(ev.payload.text);
+    const unlistenText = listen<{ text: string; translated?: string }>("main:load-text", (ev) => {
+      if (ev.payload.text !== undefined) setSourceText(ev.payload.text);
+      if (ev.payload.translated !== undefined) setTranslatedText(ev.payload.translated);
     });
     const unlistenWarmup = listen<WarmupStatus>("litert:warmup", (ev) => {
       setWarmup(ev.payload);
@@ -233,16 +234,16 @@ export function MainWindow() {
             className="cans-icon-btn"
             title={
               settings?.shortcut_registered
-                ? `全局划词浮窗已启用 (${settings.shortcut})，点击立即测试唤起`
-                : `全局快捷键未生效${settings?.shortcut_error ? `：${settings.shortcut_error}` : ""}，点击仍可手动唤起浮窗`
+                ? `切换到迷你悬浮条（快捷键 ${settings.shortcut} 随时呼出，失焦自动收起）`
+                : `切换到迷你悬浮条（全局快捷键未生效：${settings?.shortcut_error || "请检查冲突"}）`
             }
-            onClick={() => void triggerQuickTranslate(sourceText.trim() || undefined)}
+            onClick={() => void switchToQuickFromMain(sourceText.trim() || undefined)}
           >
             <span
               className={`cans-dot ${settings?.shortcut_registered ? "" : "offline"}`}
               style={{ display: "inline-block", marginRight: 6 }}
             />
-            悬浮窗{settings ? ` (${settings.shortcut})` : ""}
+            ⤡ 迷你模式{settings ? ` (${settings.shortcut})` : ""}
           </button>
           <button className="cans-icon-btn" onClick={() => setHistoryOpen(true)}>
             历史记录

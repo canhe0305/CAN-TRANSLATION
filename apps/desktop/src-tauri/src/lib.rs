@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::ipc::Channel;
-use tauri::{Emitter, Manager, State};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -117,6 +119,7 @@ struct AppState {
     shortcut_status: Mutex<(bool, Option<String>)>,
     warmup_status: Arc<Mutex<WarmupStatus>>,
     live_stop: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    quick_pinned: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -165,6 +168,7 @@ impl AppState {
                 detail: None,
             })),
             live_stop: Arc::new(Mutex::new(None)),
+            quick_pinned: Arc::new(AtomicBool::new(false)),
         };
         state.rebuild_registry();
         Ok(state)
@@ -298,7 +302,14 @@ fn app_toggle_maximize(window: tauri::Window) -> Result<(), String> {
 
 #[tauri::command]
 fn app_close(window: tauri::Window) -> Result<(), String> {
-    window.close().map_err(|e| e.to_string())
+    // Gemini Desktop style: closing main window hides it to the system tray
+    // so the warmed GPU model & global shortcut stay instantly ready.
+    window.hide().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn app_quit(app: tauri::AppHandle) {
+    app.exit(0);
 }
 
 #[tauri::command]
@@ -310,16 +321,24 @@ fn quick_hide(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn quick_set_pinned(app: tauri::AppHandle, pinned: bool) -> Result<(), String> {
+fn quick_set_pinned(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    pinned: bool,
+) -> Result<(), String> {
+    state.quick_pinned.store(pinned, Ordering::Relaxed);
     if let Some(win) = app.get_webview_window("quick") {
-        win.set_always_on_top(pinned || true)
-            .map_err(|e| e.to_string())?;
+        win.set_always_on_top(true).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
 #[tauri::command]
-fn open_main_from_quick(app: tauri::AppHandle) -> Result<(), String> {
+fn open_main_from_quick(
+    app: tauri::AppHandle,
+    source_text: Option<String>,
+    translated_text: Option<String>,
+) -> Result<(), String> {
     if let Some(q) = app.get_webview_window("quick") {
         let _ = q.hide();
     }
@@ -327,7 +346,32 @@ fn open_main_from_quick(app: tauri::AppHandle) -> Result<(), String> {
         let _ = main.show();
         let _ = main.unminimize();
         let _ = main.set_focus();
+        if source_text.is_some() || translated_text.is_some() {
+            let _ = main.emit(
+                "main:load-text",
+                serde_json::json!({
+                    "text": source_text.unwrap_or_default(),
+                    "translated": translated_text.unwrap_or_default(),
+                }),
+            );
+        }
     }
+    Ok(())
+}
+
+#[tauri::command]
+fn switch_to_quick_from_main(
+    app: tauri::AppHandle,
+    source_text: Option<String>,
+) -> Result<(), String> {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.hide();
+    }
+    let captured = quick_capture::CapturedText {
+        text: source_text.unwrap_or_default(),
+        capture_mode: quick_capture::CaptureMode::Manual,
+    };
+    show_quick_window(&app, captured);
     Ok(())
 }
 
@@ -1025,8 +1069,94 @@ pub fn run() {
 
             let litert_for_warmup = Arc::clone(&state.litert);
             let warmup_for_task = Arc::clone(&state.warmup_status);
+            let quick_pinned_flag = Arc::clone(&state.quick_pinned);
 
             app.manage(state);
+
+            // Gemini Desktop style: auto-hide floating companion when focus is lost (unless pinned).
+            if let Some(quick_win) = app.get_webview_window("quick") {
+                let q_handle = quick_win.clone();
+                quick_win.on_window_event(move |event| {
+                    if let WindowEvent::Focused(false) = event {
+                        if !quick_pinned_flag.load(Ordering::Relaxed) {
+                            let _ = q_handle.hide();
+                        }
+                    }
+                });
+            }
+
+            // Hide main window to tray instead of killing the warmed GPU model on close button.
+            if let Some(main_win) = app.get_webview_window("main") {
+                let m_handle = main_win.clone();
+                main_win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = m_handle.hide();
+                    }
+                });
+            }
+
+            // System tray menu for instant companion / main / subtitle / quit control.
+            if let (Ok(item_quick), Ok(item_main), Ok(item_sub), Ok(item_quit)) = (
+                MenuItem::with_id(app, "tray_quick", "唤起悬浮翻译 (Quick)", true, None::<&str>),
+                MenuItem::with_id(app, "tray_main", "打开主窗口", true, None::<&str>),
+                MenuItem::with_id(app, "tray_sub", "同声传译字幕条", true, None::<&str>),
+                MenuItem::with_id(app, "tray_quit", "完全退出 CAN Translate", true, None::<&str>),
+            ) {
+                if let Ok(menu) = Menu::with_items(app, &[&item_quick, &item_main, &item_sub, &item_quit]) {
+                    let mut builder = TrayIconBuilder::new()
+                        .menu(&menu)
+                        .tooltip("CAN Translate · 本地常驻翻译")
+                        .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                            "tray_quick" => {
+                                show_quick_window(
+                                    app_handle,
+                                    quick_capture::CapturedText {
+                                        text: String::new(),
+                                        capture_mode: quick_capture::CaptureMode::Manual,
+                                    },
+                                );
+                            }
+                            "tray_main" => {
+                                if let Some(w) = app_handle.get_webview_window("main") {
+                                    let _ = w.show();
+                                    let _ = w.unminimize();
+                                    let _ = w.set_focus();
+                                }
+                            }
+                            "tray_sub" => {
+                                if let Some(w) = app_handle.get_webview_window("subtitle") {
+                                    let _ = w.show();
+                                    let _ = w.unminimize();
+                                    let _ = w.set_focus();
+                                }
+                            }
+                            "tray_quit" => {
+                                app_handle.exit(0);
+                            }
+                            _ => {}
+                        })
+                        .on_tray_icon_event(|tray, event| {
+                            if let TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                ..
+                            } = event
+                            {
+                                let app_handle = tray.app_handle();
+                                if let Some(w) = app_handle.get_webview_window("main") {
+                                    let _ = w.show();
+                                    let _ = w.unminimize();
+                                    let _ = w.set_focus();
+                                }
+                            }
+                        });
+                    if let Some(icon) = app.default_window_icon().cloned() {
+                        builder = builder.icon(icon);
+                    }
+                    let _ = builder.build(app);
+                }
+            }
 
             if initial_provider == LITERT_PROVIDER_ID && initial_model.ends_with(".litertlm") {
                 spawn_litert_warmup(
@@ -1042,9 +1172,11 @@ pub fn run() {
             app_minimize,
             app_toggle_maximize,
             app_close,
+            app_quit,
             quick_hide,
             quick_set_pinned,
             open_main_from_quick,
+            switch_to_quick_from_main,
             replace_selection_text,
             get_device_and_providers,
             list_provider_models,

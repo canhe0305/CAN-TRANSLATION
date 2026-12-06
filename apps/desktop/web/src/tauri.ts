@@ -70,8 +70,20 @@ export function quickSetPinned(pinned: boolean): Promise<void> {
   return invoke("quick_set_pinned", { pinned });
 }
 
-export function openMainFromQuick(): Promise<void> {
-  return invoke("open_main_from_quick");
+export function openMainFromQuick(
+  sourceText?: string,
+  translatedText?: string,
+): Promise<void> {
+  return invoke("open_main_from_quick", {
+    sourceText: sourceText ?? null,
+    translatedText: translatedText ?? null,
+  });
+}
+
+export function switchToQuickFromMain(sourceText?: string): Promise<void> {
+  return invoke("switch_to_quick_from_main", {
+    sourceText: sourceText ?? null,
+  });
 }
 
 export function replaceSelectionText(text: string): Promise<void> {

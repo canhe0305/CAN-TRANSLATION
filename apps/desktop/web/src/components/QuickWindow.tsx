@@ -5,6 +5,7 @@ import {
   getSettingsSnapshot,
   LANGUAGES,
   openMainFromQuick,
+  openSubtitleWindow,
   quickHide,
   quickSetPinned,
   replaceSelectionText,
@@ -14,14 +15,16 @@ import type { QuickPayload } from "../types";
 
 export function QuickWindow() {
   const [sourceText, setSourceText] = useState("");
-  const [captureMode, setCaptureMode] = useState<string>("selection");
+  const [captureMode, setCaptureMode] = useState<string>("manual");
   const [translatedText, setTranslatedText] = useState("");
   const [targetLang, setTargetLang] = useState("zh-CN");
   const [modelLabel, setModelLabel] = useState("gemma-4-E2B-it.litertlm");
   const [pinned, setPinned] = useState(false);
   const [translating, setTranslating] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const activeReqRef = useRef<string | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const runQuickTranslate = async (text: string, toLang: string) => {
     if (!text.trim()) return;
@@ -71,11 +74,28 @@ export function QuickWindow() {
   };
 
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void quickHide();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
     const unlistenPromise = listen<QuickPayload>("quick-translate:open", (event) => {
       const payload = event.payload;
       setSourceText(payload.text);
       setCaptureMode(payload.capture_mode);
-      void runQuickTranslate(payload.text, targetLang);
+      setErrorMsg("");
+      setTimeout(() => inputRef.current?.focus(), 30);
+      if (payload.text.trim()) {
+        void runQuickTranslate(payload.text, targetLang);
+      } else {
+        setTranslatedText("");
+      }
     });
     return () => {
       void unlistenPromise.then((fn) => fn());
@@ -83,15 +103,50 @@ export function QuickWindow() {
   }, [targetLang]);
 
   return (
-    <div className="cans-quick">
-      <div className="cans-quick-bar">
+    <div
+      className="cans-quick"
+      style={{
+        height: "100vh",
+        display: "flex",
+        flexDirection: "column",
+        padding: 12,
+        gap: 10,
+        background: "var(--p-cans-paper)",
+        border: "1px solid var(--p-cans-border)",
+      }}
+    >
+      {/* Gemini-style companion header (draggable) */}
+      <div
+        className="cans-quick-bar"
+        data-tauri-drag-region
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          WebkitAppRegion: "drag",
+        } as React.CSSProperties}
+      >
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <strong style={{ fontSize: 13 }}>CAN Quick</strong>
-          <span className="cans-pill" style={{ fontSize: 11 }}>
-            {captureMode === "selection" ? "划词" : captureMode === "clipboard" ? "剪贴板" : "手动"} · {modelLabel}
+          <strong style={{ fontSize: 13, letterSpacing: -0.3 }}>CAN</strong>
+          <span className="cans-pill" style={{ fontSize: 11, padding: "2px 8px" }}>
+            {captureMode === "selection"
+              ? "划词"
+              : captureMode === "clipboard"
+                ? "剪贴板"
+                : "迷你模式"}{" "}
+            · {modelLabel.replace(".litertlm", "")}
           </span>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 4,
+            WebkitAppRegion: "no-drag",
+          } as React.CSSProperties}
+        >
           <select
             className="cans-select"
             style={{ padding: "3px 8px", fontSize: 12 }}
@@ -104,33 +159,123 @@ export function QuickWindow() {
           >
             {LANGUAGES.filter((l) => l.code !== "auto").map((l) => (
               <option key={l.code} value={l.code}>
-                {l.label}
+                → {l.label}
               </option>
             ))}
           </select>
+
           <button
             className="cans-icon-btn"
             style={{ padding: "4px 8px", fontSize: 12 }}
+            title="打开同声传译字幕条"
+            onClick={() => void openSubtitleWindow()}
+          >
+            🎙️
+          </button>
+
+          <button
+            className="cans-icon-btn"
+            style={{
+              padding: "4px 8px",
+              fontSize: 12,
+              background: pinned ? "var(--p-cans-soft)" : undefined,
+              color: pinned ? "var(--p-cans-ink)" : undefined,
+            }}
+            title={pinned ? "已固定（失焦不隐藏）" : "未固定（点击外部自动收起）"}
             onClick={async () => {
               const next = !pinned;
               setPinned(next);
               await quickSetPinned(next);
             }}
           >
-            {pinned ? "已固定" : "固定"}
+            {pinned ? "📌 已钉住" : "📌"}
           </button>
+
           <button
             className="cans-icon-btn"
             style={{ padding: "4px 8px", fontSize: 12 }}
+            title="展开到主窗口（保留当前原文与译文）"
+            onClick={() => void openMainFromQuick(sourceText, translatedText)}
+          >
+            ⤢ 展开
+          </button>
+
+          <button
+            className="cans-icon-btn"
+            style={{ padding: "4px 7px", fontSize: 12 }}
+            title="收起 (Esc)"
             onClick={() => void quickHide()}
           >
-            关闭
+            ✕
           </button>
         </div>
       </div>
 
-      <div className="cans-quick-box">
-        <div className="cans-quick-src">{sourceText || "等待选中文字或剪贴板输入..."}</div>
+      {/* Inline Gemini-style prompt/input box */}
+      <div
+        style={{
+          display: "flex",
+          gap: 8,
+          alignItems: "flex-end",
+          background: "var(--p-cans-canvas)",
+          borderRadius: 12,
+          padding: "8px 10px",
+          border: "1px solid var(--p-cans-border)",
+        }}
+      >
+        <textarea
+          ref={inputRef}
+          rows={2}
+          value={sourceText}
+          onChange={(e) => setSourceText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void runQuickTranslate(sourceText, targetLang);
+            }
+          }}
+          placeholder="输入、粘贴或划词自动填入（Enter 立即翻译 · Shift+Enter 换行 · Esc 收起）"
+          style={{
+            flex: 1,
+            border: "none",
+            outline: "none",
+            resize: "none",
+            background: "transparent",
+            fontSize: 13,
+            lineHeight: 1.45,
+          }}
+        />
+        {translating ? (
+          <button
+            className="cans-btn cans-btn-danger"
+            style={{ padding: "6px 12px", fontSize: 12 }}
+            onClick={async () => {
+              if (activeReqRef.current) await cancelTranslation(activeReqRef.current);
+            }}
+          >
+            停止
+          </button>
+        ) : (
+          <button
+            className="cans-btn cans-btn-primary"
+            style={{ padding: "6px 12px", fontSize: 12 }}
+            disabled={!sourceText.trim()}
+            onClick={() => void runQuickTranslate(sourceText, targetLang)}
+          >
+            翻译
+          </button>
+        )}
+      </div>
+
+      {/* Streaming result area */}
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: "flex",
+          flexDirection: "column",
+        }}
+      >
         {errorMsg ? (
           <div className="cans-status-banner" style={{ fontSize: 12 }}>
             {errorMsg}
@@ -140,58 +285,51 @@ export function QuickWindow() {
             className="cans-quick-dst"
             value={translatedText}
             onChange={(e) => setTranslatedText(e.target.value)}
-            placeholder={translating ? "正在翻译..." : "译文将在此实时显示"}
+            placeholder={translating ? "正在流式翻译..." : "译文将在此实时显示"}
+            style={{
+              flex: 1,
+              width: "100%",
+              border: "1px solid var(--p-cans-border)",
+              borderRadius: 10,
+              padding: 10,
+              resize: "none",
+              background: "#fff",
+              fontSize: 14,
+              lineHeight: 1.55,
+            }}
           />
         )}
       </div>
 
+      {/* Bottom quick actions */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <span style={{ fontSize: 11, color: "var(--p-cans-muted)" }}>
+          {pinned ? "已钉住置顶" : "点击外部空白或按 Esc 自动收起"}
+        </span>
         <div style={{ display: "flex", gap: 6 }}>
-          {translating ? (
-            <button
-              className="cans-btn cans-btn-danger"
-              style={{ padding: "6px 12px", fontSize: 12 }}
-              onClick={async () => {
-                if (activeReqRef.current) await cancelTranslation(activeReqRef.current);
-              }}
-            >
-              取消
-            </button>
-          ) : (
-            <button
-              className="cans-btn cans-btn-soft"
-              style={{ padding: "6px 12px", fontSize: 12 }}
-              onClick={() => void runQuickTranslate(sourceText, targetLang)}
-            >
-              重译
-            </button>
-          )}
           <button
             className="cans-btn cans-btn-soft"
-            style={{ padding: "6px 12px", fontSize: 12 }}
+            style={{ padding: "5px 11px", fontSize: 12 }}
             disabled={!translatedText}
-            onClick={() => void navigator.clipboard.writeText(translatedText)}
+            onClick={async () => {
+              await navigator.clipboard.writeText(translatedText);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1200);
+            }}
           >
-            复制
+            {copied ? "已复制" : "复制"}
           </button>
           <button
             className="cans-btn cans-btn-primary"
-            style={{ padding: "6px 12px", fontSize: 12 }}
+            style={{ padding: "5px 11px", fontSize: 12 }}
             disabled={!translatedText}
             onClick={async () => {
               await replaceSelectionText(translatedText);
             }}
           >
-            替换
+            替换原文
           </button>
         </div>
-        <button
-          className="cans-icon-btn"
-          style={{ fontSize: 12 }}
-          onClick={() => void openMainFromQuick()}
-        >
-          打开主窗口
-        </button>
       </div>
     </div>
   );
