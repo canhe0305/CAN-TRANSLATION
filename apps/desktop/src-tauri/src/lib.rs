@@ -1789,15 +1789,29 @@ fn register_quick_shortcut(app: &tauri::AppHandle, shortcut: &str) -> Result<(),
         .map_err(|e| format!("快捷键 {shortcut} 注册失败：{e}"))
 }
 
+fn resolve_app_data_dir(default_dir: PathBuf) -> PathBuf {
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            if exe_dir.join("portable").exists() || exe_dir.join("portable.txt").exists() {
+                let portable_data = exe_dir.join("data");
+                let _ = std::fs::create_dir_all(&portable_data);
+                return portable_data;
+            }
+        }
+    }
+    default_dir
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
-            let app_data_dir = app
+            let default_data_dir = app
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from("."));
+            let app_data_dir = resolve_app_data_dir(default_data_dir);
             let state = AppState::new(app_data_dir)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
