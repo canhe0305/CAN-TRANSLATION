@@ -115,6 +115,8 @@ type FnEngineSettingsSetCacheDir =
     unsafe extern "C" fn(*mut LiteRtLmEngineSettings, *const c_char) -> c_int;
 type FnEngineSettingsSetMaxNumTokens =
     unsafe extern "C" fn(*mut LiteRtLmEngineSettings, c_int) -> c_int;
+type FnEngineSettingsSetAudioNumThreads =
+    unsafe extern "C" fn(*mut LiteRtLmEngineSettings, c_int) -> c_int;
 type FnEngineSettingsSetParallelSectionLoading =
     unsafe extern "C" fn(*mut LiteRtLmEngineSettings, bool) -> c_int;
 type FnEngineSettingsSetGpuDecodeStepsPerSync =
@@ -187,6 +189,7 @@ struct LiteRtApi {
     engine_settings_create: FnEngineSettingsCreate,
     engine_settings_set_cache_dir: FnEngineSettingsSetCacheDir,
     engine_settings_set_max_num_tokens: Option<FnEngineSettingsSetMaxNumTokens>,
+    engine_settings_set_audio_num_threads: Option<FnEngineSettingsSetAudioNumThreads>,
     engine_settings_set_parallel_section_loading: Option<FnEngineSettingsSetParallelSectionLoading>,
     engine_settings_set_gpu_decode_steps_per_sync: Option<FnEngineSettingsSetGpuDecodeStepsPerSync>,
     engine_settings_set_gpu_wait_for_weight_uploads:
@@ -256,6 +259,11 @@ impl LiteRtApi {
                 engine_settings_set_max_num_tokens: load_sym(
                     &lib,
                     b"litert_lm_engine_settings_set_max_num_tokens\0",
+                )
+                .ok(),
+                engine_settings_set_audio_num_threads: load_sym(
+                    &lib,
+                    b"litert_lm_engine_settings_set_audio_num_threads\0",
                 )
                 .ok(),
                 engine_settings_set_parallel_section_loading: load_sym(
@@ -595,15 +603,35 @@ impl LiteRtProvider {
             tx: raw_tx,
         });
 
-        let send_status = unsafe {
-            (api.conversation_send_message_stream)(
-                conv.ptr,
-                user_c.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                on_stream_chunk,
-                cb_ptr.as_void(),
-            )
+        let send_status = {
+            let mut opt_args: *mut LiteRtLmConversationOptionalArgs = std::ptr::null_mut();
+            if let (Some(oa_new), Some(oa_set_max)) = (
+                api.optional_args_create,
+                api.optional_args_set_max_output_tokens,
+            ) {
+                unsafe {
+                    if oa_new(&mut opt_args) == 0 && !opt_args.is_null() {
+                        // A <=3s speech clip is at most ~30 words; cap output at 96 tokens to prevent stalls.
+                        let _ = oa_set_max(opt_args, 96);
+                    }
+                }
+            }
+            let st = unsafe {
+                (api.conversation_send_message_stream)(
+                    conv.ptr,
+                    user_c.as_ptr(),
+                    std::ptr::null(),
+                    opt_args,
+                    on_stream_chunk,
+                    cb_ptr.as_void(),
+                )
+            };
+            if !opt_args.is_null() {
+                if let Some(oa_del) = api.optional_args_delete {
+                    unsafe { oa_del(opt_args) };
+                }
+            }
+            st
         };
         if send_status != 0 {
             let err = api.last_error();
@@ -866,16 +894,15 @@ fn create_engine_blocking(
 ) -> Result<LoadedEngine, ProviderError> {
     let model_c = to_cstring(&model_path.to_string_lossy())?;
     let backend_c = to_cstring(backend.as_str())?;
+    let audio_gpu_c = to_cstring("gpu")?;
     let audio_cpu_c = to_cstring("cpu")?;
 
-    let try_create = |with_audio: bool| -> Result<LoadedEngine, ProviderError> {
+    let try_create = |audio_backend: Option<&CString>| -> Result<LoadedEngine, ProviderError> {
         unsafe {
             let mut settings: *mut LiteRtLmEngineSettings = std::ptr::null_mut();
-            let audio_ptr = if with_audio {
-                audio_cpu_c.as_ptr()
-            } else {
-                std::ptr::null()
-            };
+            let audio_ptr = audio_backend
+                .map(|c| c.as_ptr())
+                .unwrap_or(std::ptr::null());
             // Never load unused vision encoder (we use fast native WinRT OCR instead).
             let st = (api.engine_settings_create)(
                 model_c.as_ptr(),
@@ -891,9 +918,12 @@ fn create_engine_blocking(
             }
 
             // Strip Google chatbot overhead: cap KV cache to 2048 tokens, parallelize section loading,
-            // batch GPU decode syncs, and avoid blocking on weight uploads.
+            // batch GPU decode syncs, avoid blocking on weight uploads, and use 6 threads for CPU audio.
             if let Some(f) = api.engine_settings_set_max_num_tokens {
                 let _ = f(settings, 2048);
+            }
+            if let Some(f) = api.engine_settings_set_audio_num_threads {
+                let _ = f(settings, 6);
             }
             if let Some(f) = api.engine_settings_set_parallel_section_loading {
                 let _ = f(settings, true);
@@ -925,7 +955,7 @@ fn create_engine_blocking(
             Ok(LoadedEngine {
                 model_path: model_path.to_path_buf(),
                 backend,
-                audio_enabled: with_audio,
+                audio_enabled: audio_backend.is_some(),
                 ptr: engine_ptr,
                 api: Arc::clone(api),
                 cached_base_conv: None,
@@ -934,9 +964,16 @@ fn create_engine_blocking(
     };
 
     if enable_audio {
-        try_create(true).or_else(|_| try_create(false))
+        // Try GPU audio first on GPU backend for 5-10x faster audio encoding, falling back to 6-thread CPU.
+        if backend == LiteRtBackend::Gpu {
+            try_create(Some(&audio_gpu_c))
+                .or_else(|_| try_create(Some(&audio_cpu_c)))
+                .or_else(|_| try_create(None))
+        } else {
+            try_create(Some(&audio_cpu_c)).or_else(|_| try_create(None))
+        }
     } else {
-        try_create(false)
+        try_create(None)
     }
 }
 

@@ -95,12 +95,12 @@ mod imp {
     };
 
     const TARGET_RATE: usize = 16_000;
-    const SPEECH_RMS_THRESHOLD: f32 = 0.018;
-    const VOICED_PACKETS_TO_TRIGGER: u32 = 3;
-    const SILENCE_CUT_MS: u64 = 700;
-    const PRE_ROLL_SAMPLES: usize = TARGET_RATE / 4; // 250ms pre-roll
-    const MAX_UTTERANCE_SAMPLES: usize = TARGET_RATE * 6; // 6.0s
-    const MIN_UTTERANCE_SAMPLES: usize = (TARGET_RATE * 4) / 5; // 0.8s
+    const SPEECH_RMS_THRESHOLD: f32 = 0.016;
+    const VOICED_PACKETS_TO_TRIGGER: u32 = 2;
+    const SILENCE_CUT_MS: u64 = 380;
+    const PRE_ROLL_SAMPLES: usize = TARGET_RATE / 5; // 200ms pre-roll
+    const MAX_UTTERANCE_SAMPLES: usize = TARGET_RATE * 3; // 3.0s max wait for live feel
+    const MIN_UTTERANCE_SAMPLES: usize = (TARGET_RATE * 11) / 20; // 0.55s
 
     pub fn run_wasapi_capture(
         source: AudioSource,

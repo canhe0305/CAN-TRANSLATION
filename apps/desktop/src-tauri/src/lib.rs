@@ -1007,7 +1007,27 @@ fn start_live_interpret(
                     stop_flag.store(true, Ordering::Relaxed);
                     break;
                 }
-                AudioCaptureEvent::SpeechWav(wav) => {
+                AudioCaptureEvent::SpeechWav(mut wav) => {
+                    // Real-time latest-wins: if newer speech chunks already piled up while we were
+                    // busy translating the previous sentence, skip stale queued chunks so subtitles
+                    // NEVER drift seconds behind the live speaker.
+                    while let Ok(pending) = rx.try_recv() {
+                        match pending {
+                            AudioCaptureEvent::SpeechWav(newer) => wav = newer,
+                            AudioCaptureEvent::Level(level) => {
+                                let _ = app.emit("subtitle:level", level);
+                            }
+                            AudioCaptureEvent::Error(err) => {
+                                let _ = app.emit("subtitle:error", err);
+                                stop_flag.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                        }
+                    }
+                    if stop_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+
                     let _ = app.emit("subtitle:processing", true);
                     match litert.transcribe_audio_wav(&resolved_model, &wav).await {
                         Ok((src, asr_ms)) => {
@@ -1019,7 +1039,7 @@ fn start_live_interpret(
                             let seg_id = Uuid::new_v4().to_string();
                             let ts = format_hhmmss();
 
-                            // Emit verbatim transcript immediately (~0.5s) while text translation runs.
+                            // Emit verbatim transcript immediately while Chinese translation streams in.
                             let _ = app.emit(
                                 "subtitle:segment",
                                 SubtitleSegmentPayload {
@@ -1034,10 +1054,7 @@ fn start_live_interpret(
                             let ctx_str = if rolling_context.is_empty() {
                                 None
                             } else {
-                                Some(format!(
-                                    "Live spoken conversation context (previous lines): {}",
-                                    rolling_context.iter().cloned().collect::<Vec<_>>().join(" ")
-                                ))
+                                Some(rolling_context.iter().cloned().collect::<Vec<_>>().join(" "))
                             };
 
                             let req = TranslationRequest {
@@ -1050,29 +1067,56 @@ fn start_live_interpret(
                                 structured_context: Default::default(),
                                 provider_id: Some(active_provider.clone()),
                                 model_id: Some(active_text_model.clone()),
-                                stream: false,
+                                stream: true,
                             };
 
-                            match translation_service.translate(req).await {
-                                Ok(res) => {
-                                    let final_dst = res.translated_text;
-                                    let total_ms = asr_ms + res.duration_ms;
-                                    if !final_dst.trim().is_empty() {
+                            match translation_service.translate_stream(req).await {
+                                Ok(mut stream) => {
+                                    let mut live_dst = String::new();
+                                    let mut total_ms = asr_ms;
+                                    while let Some(tev) = stream.receiver.recv().await {
+                                        if stop_flag.load(Ordering::Relaxed) {
+                                            break;
+                                        }
+                                        match tev {
+                                            TranslationEvent::Token(tok) => {
+                                                live_dst.push_str(&tok);
+                                                let _ = app.emit(
+                                                    "subtitle:segment",
+                                                    SubtitleSegmentPayload {
+                                                        id: seg_id.clone(),
+                                                        source_text: src.clone(),
+                                                        translated_text: live_dst.clone(),
+                                                        duration_ms: total_ms,
+                                                        timestamp: ts.clone(),
+                                                    },
+                                                );
+                                            }
+                                            TranslationEvent::Completed(res) => {
+                                                live_dst = res.translated_text;
+                                                total_ms = asr_ms + res.duration_ms;
+                                                let _ = app.emit(
+                                                    "subtitle:segment",
+                                                    SubtitleSegmentPayload {
+                                                        id: seg_id.clone(),
+                                                        source_text: src.clone(),
+                                                        translated_text: live_dst.clone(),
+                                                        duration_ms: total_ms,
+                                                        timestamp: ts.clone(),
+                                                    },
+                                                );
+                                            }
+                                            TranslationEvent::Failed(err) => {
+                                                let _ = app.emit("subtitle:error", err.message);
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    if !live_dst.trim().is_empty() {
                                         if rolling_context.len() >= 2 {
                                             rolling_context.pop_front();
                                         }
-                                        rolling_context.push_back(src.clone());
-
-                                        let _ = app.emit(
-                                            "subtitle:segment",
-                                            SubtitleSegmentPayload {
-                                                id: seg_id,
-                                                source_text: src,
-                                                translated_text: final_dst,
-                                                duration_ms: total_ms,
-                                                timestamp: ts,
-                                            },
-                                        );
+                                        rolling_context.push_back(src);
                                     }
                                 }
                                 Err(err) => {
