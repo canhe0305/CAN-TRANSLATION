@@ -1057,11 +1057,15 @@ fn start_live_interpret(
                     let seg_id_tok = seg_id.clone();
                     let ts_tok = ts.clone();
 
-                    if use_cloud_async_mt {
-                        // True parallel async pipeline: local GPU does fast verbatim ASR,
-                        // then immediately spawns an independent async cloud MT task so GPU
-                        // moves on to the next audio clip without waiting for translation!
-                        match litert.transcribe_audio_wav(&resolved_model, &wav).await {
+                    if show_bilingual || use_cloud_async_mt {
+                        // Clean 2-stage pipeline for 100% reliable bilingual formatting:
+                        // Stage 1: pure verbatim ASR (~280ms) -> immediately show source text on screen.
+                        // Stage 2: battle-tested DefaultTranslationService streaming (~280ms, zero chatter).
+                        // When using Cloud API, Stage 2 runs asynchronously in parallel with next audio chunk!
+                        match litert
+                            .transcribe_audio_wav(&resolved_model, &wav, &resolved_source_lang)
+                            .await
+                        {
                             Ok((src, asr_ms)) => {
                                 if !src.trim().is_empty() {
                                     let _ = app.emit(
@@ -1076,15 +1080,16 @@ fn start_live_interpret(
                                     );
                                     let svc = Arc::clone(&translation_service);
                                     let app_mt = app.clone();
+                                    let src_lang_code = resolved_source_lang.clone();
                                     let tgt = target_language.clone();
                                     let prov = active_provider.clone();
                                     let mdl = active_text_model.clone();
                                     let sf = Arc::clone(&stop_flag);
-                                    tauri::async_runtime::spawn(async move {
+                                    let run_mt = async move {
                                         let req = TranslationRequest {
                                             id: seg_id.clone(),
                                             source_text: src.clone(),
-                                            source_language: Language::Auto,
+                                            source_language: Language::from_code(&src_lang_code),
                                             target_language: Language::from_code(&tgt),
                                             mode: TranslationMode::Natural,
                                             context: None,
@@ -1129,7 +1134,12 @@ fn start_live_interpret(
                                                 }
                                             }
                                         }
-                                    });
+                                    };
+                                    if use_cloud_async_mt {
+                                        tauri::async_runtime::spawn(run_mt);
+                                    } else {
+                                        run_mt.await;
+                                    }
                                 }
                             }
                             Err(err) => {
@@ -1137,13 +1147,14 @@ fn start_live_interpret(
                             }
                         }
                     } else {
+                        // Chinese-only fast mode: 1-pass direct audio-to-translation (~300ms).
                         match litert
                             .interpret_audio_stream(
                                 &resolved_model,
                                 &wav,
                                 &resolved_source_lang,
                                 &target_language,
-                                show_bilingual,
+                                false,
                                 |src_part, dst_part| {
                                     let _ = app_for_tok.emit(
                                         "subtitle:segment",

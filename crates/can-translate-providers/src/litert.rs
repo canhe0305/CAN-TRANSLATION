@@ -532,7 +532,7 @@ impl LiteRtProvider {
     pub async fn warmup_audio(&self, model_id: &str) -> Result<u64, ProviderError> {
         let start = Instant::now();
         let silent_wav = build_silent_wav_16k_mono(3200); // 200 ms of silence
-        let _ = self.transcribe_audio_wav(model_id, &silent_wav).await?;
+        let _ = self.transcribe_audio_wav(model_id, &silent_wav, "en").await?;
         Ok(start.elapsed().as_millis() as u64)
     }
 
@@ -543,6 +543,7 @@ impl LiteRtProvider {
         &self,
         model_id: &str,
         wav_bytes: &[u8],
+        source_language: &str,
     ) -> Result<(String, u64), ProviderError> {
         let start = Instant::now();
         let api = self.get_or_load_api()?;
@@ -581,23 +582,36 @@ impl LiteRtProvider {
                 detail: "LiteRT-LM engine missing after warmup".to_string(),
             })?;
 
+        let src_label = match source_language {
+            "auto" => "the spoken language",
+            "zh-CN" => "Simplified Chinese",
+            "zh-TW" => "Traditional Chinese",
+            "en" => "English",
+            "ja" => "Japanese",
+            "ko" => "Korean",
+            "fr" => "French",
+            "de" => "German",
+            "es" => "Spanish",
+            other => other,
+        };
         let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
-        let system_prompt = "You are a strict speech-to-text transcriber. \
-            Output ONLY the exact spoken words in their original language. \
-            Do NOT translate, do NOT explain, do NOT add greetings or prefixes. \
-            If the audio has no clear human speech, output only: [SILENCE]";
-        let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
+        let system_prompt = format!(
+            "You are a strict speech-to-text transcriber for {src_label}. \
+             Output ONLY the exact spoken words in {src_label}. \
+             Do NOT translate, do NOT explain, do NOT add greetings or prefixes. \
+             If the audio has no clear human speech, output only: [SILENCE]"
+        );
         let user_json = serde_json::json!({
             "role": "user",
             "content": [
                 { "type": "audio", "blob": b64 },
-                { "type": "text", "text": "Transcribe verbatim:" }
+                { "type": "text", "text": format!("Transcribe the {src_label} speech verbatim:") }
             ]
         })
         .to_string();
         let user_c = to_cstring(&user_json)?;
 
-        let conv = get_or_clone_conversation_blocking(&api, engine_mut, system_prompt)?;
+        let conv = get_or_clone_conversation_blocking(&api, engine_mut, &system_prompt)?;
         let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<RawChunkEvent>();
         let cb_ptr = SendCallbackPtr::new(CallbackContext {
             api: Arc::clone(&api),
