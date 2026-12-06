@@ -43,6 +43,16 @@
         "decorations": false,
         "visible": false,
         "alwaysOnTop": true
+      },
+      {
+        "label": "snip",
+        "title": "CAN Screenshot Snip",
+        "url": "index.html#snip",
+        "fullscreen": true,
+        "decorations": false,
+        "visible": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true
       }
     ],
     "security": {

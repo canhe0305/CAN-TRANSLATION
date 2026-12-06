@@ -1,5 +1,6 @@
 mod audio_capture;
 mod quick_capture;
+mod screen_ocr;
 
 use audio_capture::{AudioCaptureEvent, AudioSource};
 
@@ -33,6 +34,11 @@ use uuid::Uuid;
 const DEFAULT_SHORTCUT: &str = "Command+Shift+T";
 #[cfg(not(target_os = "macos"))]
 const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+T";
+
+#[cfg(target_os = "macos")]
+const DEFAULT_SNIP_SHORTCUT: &str = "Command+Shift+S";
+#[cfg(not(target_os = "macos"))]
+const DEFAULT_SNIP_SHORTCUT: &str = "Ctrl+Alt+S";
 
 const DEFAULT_MODEL_ID: &str = "gemma-4-E2B-it.litertlm";
 
@@ -118,8 +124,10 @@ struct AppState {
     active_downloads: Arc<Mutex<HashMap<String, CancellationToken>>>,
     shortcut_status: Mutex<(bool, Option<String>)>,
     warmup_status: Arc<Mutex<WarmupStatus>>,
+    audio_warmed: Arc<AtomicBool>,
     live_stop: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     quick_pinned: Arc<AtomicBool>,
+    last_screen: Mutex<Option<screen_ocr::RawScreenCapture>>,
 }
 
 impl AppState {
@@ -168,7 +176,9 @@ impl AppState {
                 detail: None,
             })),
             live_stop: Arc::new(Mutex::new(None)),
+            audio_warmed: Arc::new(AtomicBool::new(false)),
             quick_pinned: Arc::new(AtomicBool::new(false)),
+            last_screen: Mutex::new(None),
         };
         state.rebuild_registry();
         Ok(state)
@@ -675,10 +685,17 @@ fn get_warmup_status(state: State<'_, AppState>) -> WarmupStatus {
         })
 }
 
-fn spawn_litert_warmup(app: tauri::AppHandle, litert: Arc<LiteRtProvider>, warmup_status: Arc<Mutex<WarmupStatus>>, model_id: String) {
+fn spawn_litert_warmup(
+    app: tauri::AppHandle,
+    litert: Arc<LiteRtProvider>,
+    warmup_status: Arc<Mutex<WarmupStatus>>,
+    audio_warmed: Arc<AtomicBool>,
+    model_id: String,
+) {
     if !model_id.ends_with(".litertlm") {
         return;
     }
+    audio_warmed.store(false, Ordering::Relaxed);
     let warming = WarmupStatus {
         status: "warming".to_string(),
         model_id: model_id.clone(),
@@ -689,37 +706,156 @@ fn spawn_litert_warmup(app: tauri::AppHandle, litert: Arc<LiteRtProvider>, warmu
         *g = warming.clone();
     }
     let _ = app.emit("litert:warmup", warming);
+    let _ = app.emit("litert:audio-warmup", serde_json::json!({ "status": "warming" }));
 
     tauri::async_runtime::spawn(async move {
         let next = match litert.warmup(&model_id).await {
             Ok(ms) => WarmupStatus {
                 status: "ready".to_string(),
-                model_id,
+                model_id: model_id.clone(),
                 duration_ms: Some(ms),
                 detail: Some(format!("已常驻显存 ({ms} ms)")),
             },
             Err(err) => WarmupStatus {
                 status: "error".to_string(),
-                model_id,
+                model_id: model_id.clone(),
                 duration_ms: None,
                 detail: Some(err.to_string()),
             },
         };
+        let text_ok = next.status == "ready";
         if let Ok(mut g) = warmup_status.lock() {
             *g = next.clone();
         }
         let _ = app.emit("litert:warmup", next);
+
+        // Immediately pre-warm the audio encoder graph so Live Meeting mode starts with 0 cold-start lag.
+        if text_ok {
+            match litert.warmup_audio(&model_id).await {
+                Ok(ams) => {
+                    audio_warmed.store(true, Ordering::Relaxed);
+                    let _ = app.emit(
+                        "litert:audio-warmup",
+                        serde_json::json!({ "status": "ready", "duration_ms": ams }),
+                    );
+                }
+                Err(_) => {
+                    let _ = app.emit(
+                        "litert:audio-warmup",
+                        serde_json::json!({ "status": "idle" }),
+                    );
+                }
+            }
+        }
     });
 }
 
 #[tauri::command]
-fn open_subtitle_window(app: tauri::AppHandle) -> Result<(), String> {
+fn get_audio_warmup_ready(state: State<'_, AppState>) -> bool {
+    state.audio_warmed.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+fn open_subtitle_window(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if !state.audio_warmed.load(Ordering::Relaxed) {
+        let model_id = state
+            .storage
+            .get_setting("general.default_model")
+            .ok()
+            .flatten()
+            .filter(|m| m.ends_with(".litertlm"))
+            .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string());
+        let litert = Arc::clone(&state.litert);
+        let audio_warmed = Arc::clone(&state.audio_warmed);
+        let app_clone = app.clone();
+        let _ = app.emit("litert:audio-warmup", serde_json::json!({ "status": "warming" }));
+        tauri::async_runtime::spawn(async move {
+            if let Ok(ams) = litert.warmup_audio(&model_id).await {
+                audio_warmed.store(true, Ordering::Relaxed);
+                let _ = app_clone.emit(
+                    "litert:audio-warmup",
+                    serde_json::json!({ "status": "ready", "duration_ms": ams }),
+                );
+            }
+        });
+    }
     if let Some(win) = app.get_webview_window("subtitle") {
         let _ = win.unminimize();
         let _ = win.set_always_on_top(true);
         win.show().map_err(|e| e.to_string())?;
         let _ = win.set_focus();
     }
+    Ok(())
+}
+
+#[tauri::command]
+fn start_screenshot_snip(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(q) = app.get_webview_window("quick") {
+        let _ = q.hide();
+    }
+    if let Some(m) = app.get_webview_window("main") {
+        if m.is_visible().unwrap_or(false) {
+            let _ = m.hide();
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+    }
+
+    let raw = screen_ocr::capture_primary_screen()?;
+    let data_url = raw.to_png_data_url()?;
+    if let Ok(mut guard) = state.last_screen.lock() {
+        *guard = Some(raw);
+    }
+
+    if let Some(snip) = app.get_webview_window("snip") {
+        let _ = snip.set_fullscreen(true);
+        let _ = snip.set_always_on_top(true);
+        snip.show().map_err(|e| e.to_string())?;
+        let _ = snip.set_focus();
+        let _ = snip.emit("snip:ready", serde_json::json!({ "image": data_url }));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_screenshot_snip(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(snip) = app.get_webview_window("snip") {
+        let _ = snip.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn complete_screenshot_snip(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+) -> Result<(), String> {
+    if let Some(snip) = app.get_webview_window("snip") {
+        let _ = snip.hide();
+    }
+
+    let raw = state
+        .last_screen
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .ok_or_else(|| "未找到截屏缓存，请重新截屏".to_string())?;
+
+    let cropped = raw.crop_normalized(x0, y0, x1, y1)?;
+    let ocr_text = tokio::task::spawn_blocking(move || screen_ocr::ocr_bgra_region(&cropped))
+        .await
+        .map_err(|e| format!("OCR 线程异常：{e}"))??;
+
+    show_quick_window(
+        &app,
+        quick_capture::CapturedText {
+            text: ocr_text,
+            capture_mode: quick_capture::CaptureMode::Selection,
+        },
+    );
     Ok(())
 }
 
@@ -947,6 +1083,7 @@ fn save_general_settings(
             app,
             Arc::clone(&state.litert),
             Arc::clone(&state.warmup_status),
+            Arc::clone(&state.audio_warmed),
             default_model,
         );
     }
@@ -1140,9 +1277,48 @@ pub fn run() {
 
             let litert_for_warmup = Arc::clone(&state.litert);
             let warmup_for_task = Arc::clone(&state.warmup_status);
+            let audio_warmed_for_task = Arc::clone(&state.audio_warmed);
             let quick_pinned_flag = Arc::clone(&state.quick_pinned);
 
             app.manage(state);
+
+            // Register global screenshot-translate shortcut (best-effort, Ctrl+Alt+S).
+            {
+                let snip_app = app.handle().clone();
+                let _ = app.global_shortcut().on_shortcut(
+                    DEFAULT_SNIP_SHORTCUT,
+                    move |_app, _sc, event| {
+                        if event.state() != ShortcutState::Pressed {
+                            return;
+                        }
+                        let handle = snip_app.clone();
+                        std::thread::spawn(move || {
+                            if let Ok(raw) = screen_ocr::capture_primary_screen() {
+                                if let Ok(data_url) = raw.to_png_data_url() {
+                                    if let Some(st) = handle.try_state::<AppState>() {
+                                        if let Ok(mut g) = st.last_screen.lock() {
+                                            *g = Some(raw);
+                                        }
+                                    }
+                                    let h2 = handle.clone();
+                                    let _ = handle.run_on_main_thread(move || {
+                                        if let Some(snip) = h2.get_webview_window("snip") {
+                                            let _ = snip.set_fullscreen(true);
+                                            let _ = snip.set_always_on_top(true);
+                                            let _ = snip.show();
+                                            let _ = snip.set_focus();
+                                            let _ = snip.emit(
+                                                "snip:ready",
+                                                serde_json::json!({ "image": data_url }),
+                                            );
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    },
+                );
+            }
 
             // Gemini Desktop style: auto-hide floating companion when focus is lost (unless pinned).
             if let Some(quick_win) = app.get_webview_window("quick") {
@@ -1168,13 +1344,16 @@ pub fn run() {
             }
 
             // System tray menu for instant companion / main / subtitle / quit control.
-            if let (Ok(item_quick), Ok(item_main), Ok(item_sub), Ok(item_quit)) = (
+            if let (Ok(item_quick), Ok(item_snip), Ok(item_main), Ok(item_sub), Ok(item_quit)) = (
                 MenuItem::with_id(app, "tray_quick", "唤起悬浮翻译 (Quick)", true, None::<&str>),
+                MenuItem::with_id(app, "tray_snip", "截屏翻译 (Ctrl+Alt+S)", true, None::<&str>),
                 MenuItem::with_id(app, "tray_main", "打开主窗口", true, None::<&str>),
                 MenuItem::with_id(app, "tray_sub", "同声传译字幕条", true, None::<&str>),
                 MenuItem::with_id(app, "tray_quit", "完全退出 CAN Translate", true, None::<&str>),
             ) {
-                if let Ok(menu) = Menu::with_items(app, &[&item_quick, &item_main, &item_sub, &item_quit]) {
+                if let Ok(menu) =
+                    Menu::with_items(app, &[&item_quick, &item_snip, &item_main, &item_sub, &item_quit])
+                {
                     let mut builder = TrayIconBuilder::new()
                         .menu(&menu)
                         .tooltip("CAN Translate · 本地常驻翻译")
@@ -1187,6 +1366,34 @@ pub fn run() {
                                         capture_mode: quick_capture::CaptureMode::Manual,
                                     },
                                 );
+                            }
+                            "tray_snip" => {
+                                let handle = app_handle.clone();
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_millis(120));
+                                    if let Ok(raw) = screen_ocr::capture_primary_screen() {
+                                        if let Ok(data_url) = raw.to_png_data_url() {
+                                            if let Some(st) = handle.try_state::<AppState>() {
+                                                if let Ok(mut g) = st.last_screen.lock() {
+                                                    *g = Some(raw);
+                                                }
+                                            }
+                                            let h2 = handle.clone();
+                                            let _ = handle.run_on_main_thread(move || {
+                                                if let Some(snip) = h2.get_webview_window("snip") {
+                                                    let _ = snip.set_fullscreen(true);
+                                                    let _ = snip.set_always_on_top(true);
+                                                    let _ = snip.show();
+                                                    let _ = snip.set_focus();
+                                                    let _ = snip.emit(
+                                                        "snip:ready",
+                                                        serde_json::json!({ "image": data_url }),
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    }
+                                });
                             }
                             "tray_main" => {
                                 if let Some(w) = app_handle.get_webview_window("main") {
@@ -1234,6 +1441,7 @@ pub fn run() {
                     app.handle().clone(),
                     litert_for_warmup,
                     warmup_for_task,
+                    audio_warmed_for_task,
                     initial_model,
                 );
             }
@@ -1263,10 +1471,14 @@ pub fn run() {
             update_global_shortcut,
             trigger_quick_translate,
             get_warmup_status,
+            get_audio_warmup_ready,
             open_subtitle_window,
             subtitle_hide,
             start_live_interpret,
             stop_live_interpret,
+            start_screenshot_snip,
+            cancel_screenshot_snip,
+            complete_screenshot_snip,
             list_history,
             delete_history_item,
             clear_all_history,

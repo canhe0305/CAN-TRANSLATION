@@ -188,6 +188,27 @@ export function getWarmupStatus(): Promise<import("./types").WarmupStatus> {
   return invoke("get_warmup_status");
 }
 
+export function getAudioWarmupReady(): Promise<boolean> {
+  return invoke("get_audio_warmup_ready");
+}
+
+export function startScreenshotSnip(): Promise<void> {
+  return invoke("start_screenshot_snip");
+}
+
+export function cancelScreenshotSnip(): Promise<void> {
+  return invoke("cancel_screenshot_snip");
+}
+
+export function completeScreenshotSnip(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): Promise<void> {
+  return invoke("complete_screenshot_snip", { x0, y0, x1, y1 });
+}
+
 export function openSubtitleWindow(): Promise<void> {
   return invoke("open_subtitle_window");
 }

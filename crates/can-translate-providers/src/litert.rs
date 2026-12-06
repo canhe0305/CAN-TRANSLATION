@@ -382,6 +382,15 @@ impl LiteRtProvider {
         Ok(start.elapsed().as_millis() as u64)
     }
 
+    /// Warm up the audio encoder graph with a tiny 0.2s silent 16kHz mono WAV
+    /// so the very first spoken sentence in Live Meeting mode has zero JIT/init stall.
+    pub async fn warmup_audio(&self, model_id: &str) -> Result<u64, ProviderError> {
+        let start = Instant::now();
+        let silent_wav = build_silent_wav_16k_mono(3200); // 200 ms of silence
+        let _ = self.transcribe_audio_wav(model_id, &silent_wav).await?;
+        Ok(start.elapsed().as_millis() as u64)
+    }
+
     /// Transcribe a 16 kHz mono WAV audio clip verbatim via Gemma 4's native audio encoder.
     /// Keeping ASR strictly separate from translation prevents 2B models from leaking prompts,
     /// skipping translation, or generating chatty preambles.
@@ -765,6 +774,32 @@ fn create_engine_blocking(
     };
 
     try_create(true).or_else(|_| try_create(false))
+}
+
+fn build_silent_wav_16k_mono(num_samples: usize) -> Vec<u8> {
+    let sample_rate: u32 = 16_000;
+    let channels: u16 = 1;
+    let bits: u16 = 16;
+    let byte_rate = sample_rate * u32::from(channels) * u32::from(bits / 8);
+    let block_align = channels * (bits / 8);
+    let data_bytes = (num_samples * 2) as u32;
+    let riff_size = 36 + data_bytes;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    out.resize(44 + data_bytes as usize, 0);
+    out
 }
 
 fn sanitize_asr_transcript(raw: &str) -> String {

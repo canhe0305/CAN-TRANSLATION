@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import {
+  getAudioWarmupReady,
   LANGUAGES,
   startLiveInterpret,
   stopLiveInterpret,
@@ -11,6 +12,7 @@ import type { SubtitleSegment } from "../types";
 export function SubtitleWindow() {
   const [running, setRunning] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const [audioReady, setAudioReady] = useState(false);
   const [source, setSource] = useState<"loopback" | "mic">("loopback");
   const [targetLang, setTargetLang] = useState("zh-CN");
   const [level, setLevel] = useState(0);
@@ -20,6 +22,11 @@ export function SubtitleWindow() {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    void getAudioWarmupReady().then(setAudioReady).catch(() => {});
+    const u0 = listen<{ status: string }>("litert:audio-warmup", (ev) => {
+      if (ev.payload.status === "ready") setAudioReady(true);
+      if (ev.payload.status === "warming") setAudioReady(false);
+    });
     const u1 = listen<{ running: boolean }>("subtitle:state", (ev) => {
       setRunning(Boolean(ev.payload.running));
       if (!ev.payload.running) {
@@ -50,6 +57,7 @@ export function SubtitleWindow() {
       setErrorMsg(ev.payload);
     });
     return () => {
+      void u0.then((f) => f());
       void u1.then((f) => f());
       void u2.then((f) => f());
       void u3.then((f) => f());
@@ -143,8 +151,12 @@ export function SubtitleWindow() {
               }}
             />
           </div>
-          {processing && (
+          {processing ? (
             <span style={{ fontSize: 11, color: "#a3e635" }}>本地识别翻译中...</span>
+          ) : (
+            <span style={{ fontSize: 11, color: audioReady ? "#86efac" : "#fbbf24" }}>
+              {audioReady ? "音频引擎已预热" : "音频预热中..."}
+            </span>
           )}
         </div>
 

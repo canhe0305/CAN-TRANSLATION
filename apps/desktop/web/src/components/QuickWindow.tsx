@@ -9,6 +9,7 @@ import {
   quickHide,
   quickSetPinned,
   replaceSelectionText,
+  startScreenshotSnip,
   startTranslation,
 } from "../tauri";
 import type { QuickPayload } from "../types";
@@ -163,6 +164,15 @@ export function QuickWindow() {
               </option>
             ))}
           </select>
+
+          <button
+            className="cans-icon-btn"
+            style={{ padding: "4px 8px", fontSize: 12 }}
+            title="截屏翻译 (Ctrl+Alt+S)"
+            onClick={() => void startScreenshotSnip()}
+          >
+            📷
+          </button>
 
           <button
             className="cans-icon-btn"

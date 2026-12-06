@@ -13,6 +13,7 @@ import {
   MODES,
   openSubtitleWindow,
   saveGeneralSettings,
+  startScreenshotSnip,
   startTranslation,
   switchToQuickFromMain,
 } from "../tauri";
@@ -225,10 +226,17 @@ export function MainWindow() {
         <div className="cans-header-actions">
           <button
             className="cans-icon-btn"
+            title="框选屏幕任意区域进行离线 OCR 识别并即时翻译（快捷键 Ctrl+Alt+S）"
+            onClick={() => void startScreenshotSnip()}
+          >
+            📷 截屏翻译
+          </button>
+          <button
+            className="cans-icon-btn"
             title="打开悬浮双语同声传译字幕条（支持系统声音内录与麦克风，纯离线 Gemma 4 音频直译）"
             onClick={() => void openSubtitleWindow()}
           >
-            同声传译
+            🎙️ 同声传译
           </button>
           <button
             className="cans-icon-btn"
