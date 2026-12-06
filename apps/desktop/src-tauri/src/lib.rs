@@ -950,6 +950,7 @@ fn start_live_interpret(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     source: String,
+    source_language: Option<String>,
     target_language: String,
     model_id: Option<String>,
 ) -> Result<(), String> {
@@ -960,6 +961,7 @@ fn start_live_interpret(
         *guard = Some(Arc::clone(&stop_flag));
     }
 
+    let resolved_source_lang = source_language.unwrap_or_else(|| "en".to_string());
     let resolved_model = model_id
         .filter(|m| m.ends_with(".litertlm"))
         .or_else(|| {
@@ -977,33 +979,18 @@ fn start_live_interpret(
     audio_capture::spawn_capture(audio_source, Arc::clone(&stop_flag), tx);
 
     let litert = Arc::clone(&state.litert);
-    let translation_service = state.build_service();
-    let active_provider = state
-        .storage
-        .get_setting("general.default_provider")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string());
-    let active_text_model = state
-        .storage
-        .get_setting("general.default_model")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| resolved_model.clone());
     let _ = app.emit(
         "subtitle:state",
         serde_json::json!({
             "running": true,
             "source": source,
+            "source_language": resolved_source_lang,
             "target_language": target_language,
             "model_id": resolved_model,
         }),
     );
 
     tauri::async_runtime::spawn(async move {
-        let mut rolling_context: std::collections::VecDeque<String> =
-            std::collections::VecDeque::with_capacity(3);
-
         while let Some(ev) = rx.recv().await {
             if stop_flag.load(Ordering::Relaxed) {
                 break;
@@ -1050,7 +1037,6 @@ fn start_live_interpret(
                     let ts = format_hhmmss();
 
                     let _ = app.emit("subtitle:processing", true);
-                    let mut live_dst = String::new();
                     let app_for_tok = app.clone();
                     let seg_id_tok = seg_id.clone();
                     let ts_tok = ts.clone();
@@ -1059,16 +1045,15 @@ fn start_live_interpret(
                         .interpret_audio_stream(
                             &resolved_model,
                             &wav,
+                            &resolved_source_lang,
                             &target_language,
-                            None,
-                            |tok| {
-                                live_dst.push_str(tok);
+                            |src_part, dst_part| {
                                 let _ = app_for_tok.emit(
                                     "subtitle:segment",
                                     SubtitleSegmentPayload {
                                         id: seg_id_tok.clone(),
-                                        source_text: String::new(),
-                                        translated_text: live_dst.clone(),
+                                        source_text: src_part.to_string(),
+                                        translated_text: dst_part.to_string(),
                                         duration_ms: 0,
                                         timestamp: ts_tok.clone(),
                                     },
@@ -1077,13 +1062,13 @@ fn start_live_interpret(
                         )
                         .await
                     {
-                        Ok((final_dst, total_ms)) => {
-                            if !final_dst.trim().is_empty() {
+                        Ok((final_src, final_dst, total_ms)) => {
+                            if !final_src.trim().is_empty() || !final_dst.trim().is_empty() {
                                 let _ = app.emit(
                                     "subtitle:segment",
                                     SubtitleSegmentPayload {
                                         id: seg_id,
-                                        source_text: String::new(),
+                                        source_text: final_src,
                                         translated_text: final_dst,
                                         duration_ms: total_ms,
                                         timestamp: ts,

@@ -662,19 +662,19 @@ impl LiteRtProvider {
         Ok((cleaned, elapsed))
     }
 
-    /// Single-pass streaming Speech-to-Translation directly via Gemma 4's native audio encoder
-    /// + Greedy decoding + cloned base conversation. Cuts latency in half compared to 2-pass ASR+MT
-    /// while streaming tokens live to the caller via `on_token`.
+    /// Single-pass streaming Speech-to-Bilingual-Subtitle directly via Gemma 4's native audio encoder
+    /// + Greedy decoding + cloned base conversation.
+    /// Outputs `source_text || translated_text` so both original and translation stream live in 1 GPU pass.
     pub async fn interpret_audio_stream<F>(
         &self,
         model_id: &str,
         wav_bytes: &[u8],
+        source_language: &str,
         target_language: &str,
-        previous_context: Option<&str>,
-        mut on_token: F,
-    ) -> Result<(String, u64), ProviderError>
+        mut on_update: F,
+    ) -> Result<(String, String, u64), ProviderError>
     where
-        F: FnMut(&str),
+        F: FnMut(&str, &str),
     {
         let start = Instant::now();
         let api = self.get_or_load_api()?;
@@ -713,28 +713,36 @@ impl LiteRtProvider {
                 detail: "LiteRT-LM engine missing after warmup".to_string(),
             })?;
 
-        let target_label = match target_language {
-            "zh-CN" => "Simplified Chinese",
-            "zh-TW" => "Traditional Chinese",
-            "en" => "English",
-            "ja" => "Japanese",
-            "ko" => "Korean",
-            "fr" => "French",
-            "de" => "German",
-            "es" => "Spanish",
-            other => other,
+        let lang_name = |code: &str| -> String {
+            match code {
+                "auto" => "the spoken language".to_string(),
+                "zh-CN" => "Simplified Chinese".to_string(),
+                "zh-TW" => "Traditional Chinese".to_string(),
+                "en" => "English".to_string(),
+                "ja" => "Japanese".to_string(),
+                "ko" => "Korean".to_string(),
+                "fr" => "French".to_string(),
+                "de" => "German".to_string(),
+                "es" => "Spanish".to_string(),
+                other => other.to_string(),
+            }
         };
 
+        let src_label = lang_name(source_language);
+        let dst_label = lang_name(target_language);
+
         let system_prompt = format!(
-            "You are a real-time simultaneous interpreter. \
-             Translate the spoken audio directly into natural {target_label}. \
-             Output ONLY the {target_label} translation with no prefixes, no explanations, and no original transcript. \
+            "You are a real-time bilingual subtitle interpreter. \
+             Listen to the audio in {src_label}. \
+             Output ONLY one line in this exact format: <verbatim {src_label} transcript> || <natural {dst_label} translation>\n\
+             No prefixes, no labels, no explanations. \
              If there is no clear human speech, output only: [SILENCE]"
         );
 
         let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
-        let user_directive =
-            format!("Translate the spoken words in this audio into {target_label}. Output ONLY the translation:");
+        let user_directive = format!(
+            "Transcribe the {src_label} speech and translate to {dst_label} using format `transcript || translation`:"
+        );
 
         let user_json = serde_json::json!({
             "role": "user",
@@ -761,7 +769,7 @@ impl LiteRtProvider {
             ) {
                 unsafe {
                     if oa_new(&mut opt_args) == 0 && !opt_args.is_null() {
-                        let _ = oa_set_max(opt_args, 128);
+                        let _ = oa_set_max(opt_args, 192);
                     }
                 }
             }
@@ -798,18 +806,18 @@ impl LiteRtProvider {
             match ev {
                 RawChunkEvent::Text(t) => {
                     full.push_str(&t);
+                    let check = full.trim();
                     if !streaming_unlocked {
-                        let check = full.trim();
                         if check.chars().count() >= 6 {
                             if is_filler_or_silence(check) {
-                                // Suppress silence/filler responses from ever reaching the UI.
                                 continue;
                             }
                             streaming_unlocked = true;
-                            on_token(&full);
                         }
-                    } else {
-                        on_token(&t);
+                    }
+                    if streaming_unlocked {
+                        let (s, d) = split_bilingual_pair(&full);
+                        on_update(&s, &d);
                     }
                 }
                 RawChunkEvent::Final => break,
@@ -825,10 +833,14 @@ impl LiteRtProvider {
 
         let elapsed = start.elapsed().as_millis() as u64;
         let cleaned = sanitize_asr_transcript(&full);
-        if !streaming_unlocked && !cleaned.is_empty() {
-            on_token(&cleaned);
+        if cleaned.is_empty() {
+            return Ok((String::new(), String::new(), elapsed));
         }
-        Ok((cleaned, elapsed))
+        let (src, dst) = split_bilingual_pair(&cleaned);
+        if !streaming_unlocked && (!src.is_empty() || !dst.is_empty()) {
+            on_update(&src, &dst);
+        }
+        Ok((src, dst, elapsed))
     }
 
     fn resolve_library_path(&self) -> Option<PathBuf> {
@@ -1170,6 +1182,15 @@ fn build_silent_wav_16k_mono(num_samples: usize) -> Vec<u8> {
     out.extend_from_slice(&data_bytes.to_le_bytes());
     out.resize(44 + data_bytes as usize, 0);
     out
+}
+
+fn split_bilingual_pair(raw: &str) -> (String, String) {
+    let cleaned = raw.replace('\n', " ");
+    if let Some((left, right)) = cleaned.split_once("||") {
+        (left.trim().to_string(), right.trim().to_string())
+    } else {
+        (cleaned.trim().to_string(), String::new())
+    }
 }
 
 fn is_filler_or_silence(text: &str) -> bool {

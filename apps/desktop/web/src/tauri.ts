@@ -223,11 +223,13 @@ export function subtitleHide(): Promise<void> {
 
 export function startLiveInterpret(
   source: "loopback" | "mic",
+  sourceLanguage: string,
   targetLanguage: string,
   modelId?: string,
 ): Promise<void> {
   return invoke("start_live_interpret", {
     source,
+    sourceLanguage,
     targetLanguage,
     modelId: modelId || null,
   });
