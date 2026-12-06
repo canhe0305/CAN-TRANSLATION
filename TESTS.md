@@ -4,6 +4,28 @@
 
 ---
 
+## M3–M6 验收报告（存储/云端 Provider/桌面端/Quick Translate/发布构建 · 2026-12-06）
+
+### 1. Rust 核心工作区测试（32/32 通过，0 warnings）
+
+- `can-translate-core`：13 项单元 + 7 项集成测试通过
+- `can-translate-platform`：1 项实机内存/磁盘探测通过
+- `can-translate-providers`：10 项单元测试通过（含 LiteRT-LM、Ollama、OpenAI SSE、Anthropic SSE、安全下载/删除）
+- `can-translate-storage`：1 项 SQLite 历史搜索/隐私开关/删除测试通过
+
+### 2. 桌面前端与 Tauri 2 发布构建
+
+- **前端构建**：`apps/desktop/web` 执行 `tsc --noEmit && vite build` **0 错误**（457 ms，总产物体积 `257 kB` / gzip `79 kB`）。
+- **桌面端编译**：`apps/desktop/src-tauri` 执行 `cargo build --release`（LTO + strip）编译成功，并放置 `litert-lm.dll`、`dxcompiler.dll`、`dxil.dll` 至同级运行目录。
+- **桌面启动冒烟测试**：启动 `can-translate.exe` 后保持稳定运行（`Running=True`），无崩溃、无缺失 DLL 报错。
+
+### 3. 尚未在本机验证的项（诚实标注）
+
+- **macOS 打包与实机运行**：当前主机为 Windows 11，macOS（`aarch64-apple-darwin` / `x86_64-apple-darwin`）将通过 `.github/workflows/release.yml` 编译并在 Mac 真机完成安装、Accessibility 划词权限与 Metal GPU 验收。
+- **Quick Translate 跨应用实测**：Windows `SendInput` 划词与剪贴板恢复逻辑已编译就绪，待用户在真实办公/浏览器/编辑器场景交互验收。
+
+---
+
 ## M2 验收报告（平台资源探测、模型管理与 MCP 闭环 · 2026-12-06）
 
 ### 1. 编译与自动化测试（29/29 通过，0 warnings）

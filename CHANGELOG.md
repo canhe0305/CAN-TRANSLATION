@@ -2,6 +2,19 @@
 
 All notable changes to CAN Translate will be documented in this file.
 
+## [0.1.0] - 2026-12-06
+
+### Added
+- **M3 (`can-translate-storage` + Cloud Providers)**:
+  - Implemented SQLite persistence (`providers`, `models`, `translation_history`, `app_settings`) with privacy history toggle, search, delete, and clear.
+  - Added `OsCredentialStore` (`keyring`) isolating OpenAI & Anthropic API keys in Windows Credential Manager / macOS Keychain.
+  - Implemented `OpenAiCompatibleProvider` and `AnthropicProvider` with SSE streaming and cancellation.
+- **M4 & M5 (Tauri 2 Desktop + Quick Translate)**:
+  - Built lightweight Vite + React 19 + TypeScript frontend (`apps/desktop/web`, 257 kB bundle) using the CANS palette (`#ededeb` / `#fdfdfc` / `#252724` / `#3f4843`).
+  - Implemented Tauri 2 frameless desktop backend (`apps/desktop/src-tauri`, `app.can.translate`) with dual-pane translation, streaming IPC channels, 6-tab Settings, History drawer, configurable global shortcut (`Ctrl+Shift+T` / `Cmd+Shift+T`), clipboard-preserving selection capture, and Quick Translate floating window.
+- **M6 (Release & CI)**:
+  - Added `.github/workflows/release.yml` for Windows x64 + macOS Apple Silicon/Intel automated builds and verified release binary build & launch on Windows.
+
 ## [0.1.0-m2] - 2026-12-06
 
 ### Added

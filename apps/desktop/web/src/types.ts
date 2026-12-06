@@ -1,0 +1,129 @@
+export type LanguageCode =
+  | "auto"
+  | "zh-CN"
+  | "zh-TW"
+  | "en"
+  | "ja"
+  | "ko"
+  | "fr"
+  | "de"
+  | "es";
+
+export type TranslationMode =
+  | "faithful"
+  | "natural"
+  | "academic"
+  | "technical"
+  | "literal";
+
+export interface DeviceCapabilities {
+  os: string;
+  arch: string;
+  total_ram_bytes: number;
+  available_ram_bytes: number;
+  available_disk_bytes: number;
+  memory_tier: "entry8_gb" | "high16_gb_plus";
+  recommended_default_model: string;
+}
+
+export interface ConnectionStatus {
+  provider_id: string;
+  kind: "lite_rt" | "ollama" | "open_ai_compatible" | "anthropic";
+  endpoint: string;
+  reachable: boolean;
+  version?: string | null;
+  detail?: string | null;
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  provider_id: string;
+  size_bytes?: number | null;
+  parameter_size?: string | null;
+  quantization?: string | null;
+  installed: boolean;
+}
+
+export interface RecommendedModel {
+  id: string;
+  display_name: string;
+  provider: string;
+  tier: string;
+  role: string;
+  min_ram_gb: number;
+  size_bytes: number;
+  notes: string;
+}
+
+export interface HistoryRecord {
+  id: string;
+  source_text: string;
+  translated_text: string;
+  source_language?: string | null;
+  target_language?: string | null;
+  provider_id?: string | null;
+  model_id?: string | null;
+  mode?: string | null;
+  created_at: string;
+}
+
+export interface TranslationErrorPayload {
+  code: string;
+  message: string;
+  suggestion: string;
+}
+
+export interface TranslationResultPayload {
+  request_id: string;
+  source_text: string;
+  translated_text: string;
+  detected_language?: string | null;
+  provider_id: string;
+  model_id: string;
+  duration_ms: number;
+  status: string;
+}
+
+export type TranslationStreamEvent =
+  | { event: "started" }
+  | { event: "token"; payload: string }
+  | { event: "completed"; payload: TranslationResultPayload }
+  | { event: "failed"; payload: TranslationErrorPayload }
+  | { event: "cancelled" };
+
+export type DownloadStreamEvent =
+  | { event: "started"; payload: { model_id: string; total_bytes?: number | null } }
+  | {
+      event: "progress";
+      payload: {
+        downloaded_bytes: number;
+        total_bytes?: number | null;
+        percent?: number | null;
+      };
+    }
+  | {
+      event: "completed";
+      payload: { model_id: string; path: string; total_bytes: number };
+    }
+  | { event: "cancelled"; payload: { model_id: string; partial_bytes: number } }
+  | { event: "failed"; payload: { model_id: string; error: string } };
+
+export interface AppSettingsSnapshot {
+  default_provider: string;
+  default_model: string;
+  default_mode: TranslationMode;
+  shortcut: string;
+  history_enabled: boolean;
+  ollama_url: string;
+  openai_base_url: string;
+  openai_model: string;
+  openai_has_key: boolean;
+  anthropic_model: string;
+  anthropic_has_key: boolean;
+}
+
+export interface QuickPayload {
+  text: string;
+  capture_mode: "selection" | "clipboard" | "manual";
+}

@@ -1,0 +1,65 @@
+name: Release CAN Translate Desktop (Windows & macOS)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/web/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop/web
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build CAN Translate frontend
+        working-directory: apps/desktop/web
+        run: npm run build
+
+      - name: Build CAN Translate CLI
+        run: cargo build --release -p can-translate-cli --target ${{ matrix.target }}
+
+      - name: Build Tauri Desktop bundles
+        working-directory: apps/desktop/src-tauri
+        env:
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+        run: cargo tauri build --target ${{ matrix.target }}

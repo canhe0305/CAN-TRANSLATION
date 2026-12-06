@@ -1,0 +1,161 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type {
+  AppSettingsSnapshot,
+  ConnectionStatus,
+  DeviceCapabilities,
+  DownloadStreamEvent,
+  HistoryRecord,
+  ModelInfo,
+  RecommendedModel,
+  TranslationStreamEvent,
+} from "./types";
+
+export const LANGUAGES = [
+  { code: "auto", label: "自动识别" },
+  { code: "zh-CN", label: "简体中文" },
+  { code: "zh-TW", label: "繁體中文" },
+  { code: "en", label: "English" },
+  { code: "ja", label: "日本語" },
+  { code: "ko", label: "한국어" },
+  { code: "fr", label: "Français" },
+  { code: "de", label: "Deutsch" },
+  { code: "es", label: "Español" },
+] as const;
+
+export const MODES = [
+  { id: "faithful", label: "忠实 (Faithful)" },
+  { id: "natural", label: "自然 (Natural)" },
+  { id: "academic", label: "学术 (Academic)" },
+  { id: "technical", label: "技术 (Technical)" },
+  { id: "literal", label: "直译 (Literal)" },
+] as const;
+
+export function appMinimize(): Promise<void> {
+  return invoke("app_minimize");
+}
+
+export function appToggleMaximize(): Promise<void> {
+  return invoke("app_toggle_maximize");
+}
+
+export function appClose(): Promise<void> {
+  return invoke("app_close");
+}
+
+export function quickHide(): Promise<void> {
+  return invoke("quick_hide");
+}
+
+export function quickSetPinned(pinned: boolean): Promise<void> {
+  return invoke("quick_set_pinned", { pinned });
+}
+
+export function openMainFromQuick(): Promise<void> {
+  return invoke("open_main_from_quick");
+}
+
+export function replaceSelectionText(text: string): Promise<void> {
+  return invoke("replace_selection_text", { text });
+}
+
+export function getDeviceAndProviders(): Promise<{
+  device: DeviceCapabilities;
+  providers: ConnectionStatus[];
+}> {
+  return invoke("get_device_and_providers");
+}
+
+export function listModels(providerId: string): Promise<ModelInfo[]> {
+  return invoke("list_provider_models", { providerId });
+}
+
+export function listRecommendedModels(): Promise<RecommendedModel[]> {
+  return invoke("list_recommended_models");
+}
+
+export function startModelDownload(
+  providerId: string,
+  modelId: string,
+  useHuggingFace: boolean,
+  onEvent: (ev: DownloadStreamEvent) => void,
+): Promise<string> {
+  const channel = new Channel<DownloadStreamEvent>();
+  channel.onmessage = onEvent;
+  return invoke("download_model", {
+    providerId,
+    modelId,
+    useHuggingFace,
+    onEvent: channel,
+  });
+}
+
+export function cancelModelDownload(downloadId: string): Promise<void> {
+  return invoke("cancel_model_download", { downloadId });
+}
+
+export function deleteModel(providerId: string, modelId: string): Promise<void> {
+  return invoke("delete_provider_model", { providerId, modelId });
+}
+
+export function startTranslation(
+  params: {
+    sourceText: string;
+    sourceLanguage: string;
+    targetLanguage: string;
+    mode: string;
+    context?: string;
+    providerId?: string;
+    modelId?: string;
+  },
+  onEvent: (ev: TranslationStreamEvent) => void,
+): Promise<string> {
+  const channel = new Channel<TranslationStreamEvent>();
+  channel.onmessage = onEvent;
+  return invoke("translate_stream", {
+    request: params,
+    onEvent: channel,
+  });
+}
+
+export function cancelTranslation(requestId: string): Promise<void> {
+  return invoke("cancel_translation", { requestId });
+}
+
+export function getSettingsSnapshot(): Promise<AppSettingsSnapshot> {
+  return invoke("get_settings_snapshot");
+}
+
+export function saveGeneralSettings(params: {
+  defaultProvider: string;
+  defaultModel: string;
+  defaultMode: string;
+  ollamaUrl: string;
+  historyEnabled: boolean;
+}): Promise<void> {
+  return invoke("save_general_settings", params);
+}
+
+export function saveCloudProvider(params: {
+  providerId: string;
+  baseUrl?: string;
+  modelId: string;
+  apiKey?: string;
+}): Promise<ConnectionStatus> {
+  return invoke("save_cloud_provider", params);
+}
+
+export function updateGlobalShortcut(shortcut: string): Promise<void> {
+  return invoke("update_global_shortcut", { shortcut });
+}
+
+export function listHistory(query?: string): Promise<HistoryRecord[]> {
+  return invoke("list_history", { query: query || null });
+}
+
+export function deleteHistoryItem(id: string): Promise<void> {
+  return invoke("delete_history_item", { id });
+}
+
+export function clearAllHistory(): Promise<void> {
+  return invoke("clear_all_history");
+}

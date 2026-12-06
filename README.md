@@ -6,8 +6,21 @@ CAN Translate 是一款基于 Rust 核心、本地优先（Local-first）、供�
 
 ## 当前阶段
 
-- **当前里程碑**：`M2` 已完成（`can-translate-platform` 硬件探测、模型断点下载/取消/删除、外置推荐清单 v2、对齐 `CAN PDF` 的 `cantranslate mcp` 服务）。
-- **下一步**：`M3`（`can-translate-storage` SQLite 历史/设置持久化 + 系统凭据管理 + OpenAI Compatible & Anthropic 云端 Provider）。
+- **当前版本**：`v0.1.0`（已完成 **M0 → M6** 全部核心工程模块与 Windows Release 构建）
+  - **纯 Rust + C++ 本地内置推理**：`LiteRtProvider` 直连 LiteRT-LM C ABI `1.1.0`（默认 `Gemma 4 E2B`，16GB+ 可选 `E4B`），同时支持 `OllamaProvider`、`OpenAICompatibleProvider`、`AnthropicProvider`。
+  - **桌面端（`apps/desktop`）**：Tauri 2 无边框双栏主窗口 + Quick Translate 全局快捷键悬浮窗 + 历史记录 + 6 分区设置 + 系统凭据密钥隔离。
+  - **命令行与生态接口（`cantranslate`）**：支持 `--json` 统一信封与 `cantranslate mcp`（JSON-RPC 2.0 `2024-11-05`，与 `CAN PDF` 同构）。
+
+## 本地启动桌面端（Windows）
+
+- **直接运行已编译程序**：`apps/desktop/src-tauri/target/release/can-translate.exe`（同级目录已附带 `litert-lm.dll`、`dxcompiler.dll`、`dxil.dll`）。
+- **开发调试**：
+  ```powershell
+  # 终端 1：启动轻量前端
+  cd apps/desktop/web; npm run dev
+  # 终端 2：启动 Tauri 桌面壳
+  cd apps/desktop/src-tauri; cargo run
+  ```
 
 ## 工程结构
 

@@ -1,0 +1,724 @@
+mod quick_capture;
+
+use can_translate_core::{
+    ConnectionStatus, DefaultTranslationService, Language, ModelInfo, ProviderRegistry,
+    ServiceConfig, TranslationError, TranslationEvent, TranslationMode, TranslationProvider,
+    TranslationRequest, TranslationService,
+};
+use can_translate_platform::{detect_device_capabilities, DeviceCapabilities};
+use can_translate_providers::{
+    delete_litert_model, download_model_with_progress, AnthropicConfig, AnthropicProvider,
+    DownloadEvent, LiteRtBackend, LiteRtConfig, LiteRtProvider, OllamaConfig, OllamaProvider,
+    OpenAiCompatibleProvider, OpenAiConfig, ANTHROPIC_PROVIDER_ID, DEFAULT_ANTHROPIC_ENDPOINT,
+    DEFAULT_OLLAMA_ENDPOINT, LITERT_PROVIDER_ID, OLLAMA_PROVIDER_ID,
+};
+use can_translate_storage::{CredentialStore, HistoryRecord, LocalStorage, OsCredentialStore};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use tauri::ipc::Channel;
+use tauri::{Emitter, Manager, State};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+#[cfg(target_os = "macos")]
+const DEFAULT_SHORTCUT: &str = "Command+Shift+T";
+#[cfg(not(target_os = "macos"))]
+const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+T";
+
+const DEFAULT_MODEL_ID: &str = "gemma-4-E2B-it.litertlm";
+
+#[derive(Deserialize, Serialize, Clone)]
+pub struct RecommendedModel {
+    pub id: String,
+    pub display_name: String,
+    pub provider: String,
+    pub tier: String,
+    pub role: String,
+    pub min_ram_gb: u64,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub download_urls: HashMap<String, String>,
+    pub notes: String,
+}
+
+#[derive(Deserialize)]
+struct RecommendedCatalog {
+    models: Vec<RecommendedModel>,
+}
+
+#[derive(Serialize)]
+pub struct DeviceAndProviders {
+    pub device: DeviceCapabilities,
+    pub providers: Vec<ConnectionStatus>,
+}
+
+#[derive(Serialize)]
+pub struct AppSettingsSnapshot {
+    pub default_provider: String,
+    pub default_model: String,
+    pub default_mode: String,
+    pub shortcut: String,
+    pub history_enabled: bool,
+    pub ollama_url: String,
+    pub openai_base_url: String,
+    pub openai_model: String,
+    pub openai_has_key: bool,
+    pub anthropic_model: String,
+    pub anthropic_has_key: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslateRequestDto {
+    pub source_text: String,
+    pub source_language: String,
+    pub target_language: String,
+    pub mode: String,
+    pub context: Option<String>,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+}
+
+struct AppState {
+    storage: LocalStorage,
+    creds: OsCredentialStore,
+    models_dir: PathBuf,
+    litert: Arc<LiteRtProvider>,
+    registry: RwLock<Arc<ProviderRegistry>>,
+    active_translations: Arc<Mutex<HashMap<String, Arc<DefaultTranslationService>>>>,
+    active_downloads: Arc<Mutex<HashMap<String, CancellationToken>>>,
+}
+
+impl AppState {
+    fn new(app_data_dir: PathBuf) -> Result<Self, String> {
+        let db_path = app_data_dir.join("can-translate.db");
+        let storage = LocalStorage::open(&db_path)?;
+        let creds = OsCredentialStore;
+
+        let default_models_dir = app_data_dir.join("models");
+        let eval_models_dir = PathBuf::from(r"d:\AI CODING\litertlm-evaluation\models");
+        let models_dir = if !has_litert_models(&default_models_dir) && has_litert_models(&eval_models_dir) {
+            eval_models_dir
+        } else {
+            let _ = std::fs::create_dir_all(&default_models_dir);
+            default_models_dir
+        };
+
+        let litert = Arc::new(LiteRtProvider::new(LiteRtConfig {
+            library_path: None,
+            models_dir: models_dir.clone(),
+            cache_dir: Some(app_data_dir.join("litert-cache")),
+            backend: LiteRtBackend::Gpu,
+        }));
+
+        let state = Self {
+            storage,
+            creds,
+            models_dir,
+            litert,
+            registry: RwLock::new(Arc::new(ProviderRegistry::new())),
+            active_translations: Arc::new(Mutex::new(HashMap::new())),
+            active_downloads: Arc::new(Mutex::new(HashMap::new())),
+        };
+        state.rebuild_registry();
+        Ok(state)
+    }
+
+    fn rebuild_registry(&self) {
+        let mut reg = ProviderRegistry::new();
+        reg.register(Arc::clone(&self.litert) as Arc<dyn TranslationProvider>);
+
+        let ollama_url = self
+            .storage
+            .get_setting("ollama.url")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.to_string());
+        if let Ok(ol) = OllamaProvider::new(OllamaConfig {
+            endpoint: ollama_url,
+            ..OllamaConfig::default()
+        }) {
+            reg.register(Arc::new(ol) as Arc<dyn TranslationProvider>);
+        }
+
+        let openai_url = self
+            .storage
+            .get_setting("openai.base_url")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+        let openai_model = self
+            .storage
+            .get_setting("openai.model")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "gpt-4o-mini".to_string());
+        let openai_key = self.creds.get_api_key("openai").ok().flatten().unwrap_or_default();
+        let mut oa_cfg = OpenAiConfig::new("openai", openai_url, openai_key);
+        oa_cfg.default_model = Some(openai_model);
+        if let Ok(oa) = OpenAiCompatibleProvider::new(oa_cfg) {
+            reg.register(Arc::new(oa) as Arc<dyn TranslationProvider>);
+        }
+
+        let anthropic_model = self
+            .storage
+            .get_setting("anthropic.model")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "claude-sonnet-4-20250514".to_string());
+        let anthropic_key = self
+            .creds
+            .get_api_key(ANTHROPIC_PROVIDER_ID)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if let Ok(an) = AnthropicProvider::new(AnthropicConfig {
+            base_url: DEFAULT_ANTHROPIC_ENDPOINT.to_string(),
+            api_key: anthropic_key,
+            default_model: anthropic_model,
+            ..AnthropicConfig::default()
+        }) {
+            reg.register(Arc::new(an) as Arc<dyn TranslationProvider>);
+        }
+
+        if let Ok(mut guard) = self.registry.write() {
+            *guard = Arc::new(reg);
+        }
+    }
+
+    fn current_registry(&self) -> Arc<ProviderRegistry> {
+        self.registry
+            .read()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| Arc::new(ProviderRegistry::new()))
+    }
+
+    fn build_service(&self) -> Arc<DefaultTranslationService> {
+        let default_provider = self
+            .storage
+            .get_setting("general.default_provider")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string());
+        let default_model = self
+            .storage
+            .get_setting("general.default_model")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string());
+
+        Arc::new(DefaultTranslationService::new(
+            self.current_registry(),
+            ServiceConfig {
+                default_provider_id: default_provider,
+                default_model_id: Some(default_model),
+                ..ServiceConfig::default()
+            },
+        ))
+    }
+}
+
+fn has_litert_models(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .ok()
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("litertlm"))
+        })
+        .unwrap_or(false)
+}
+
+fn load_catalog() -> Result<Vec<RecommendedModel>, String> {
+    let raw = include_str!("../../../../config/recommended-models.json");
+    let parsed: RecommendedCatalog =
+        serde_json::from_str(raw).map_err(|e| format!("解析推荐模型清单失败：{e}"))?;
+    Ok(parsed.models)
+}
+
+#[tauri::command]
+fn app_minimize(window: tauri::Window) -> Result<(), String> {
+    window.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn app_toggle_maximize(window: tauri::Window) -> Result<(), String> {
+    if window.is_maximized().unwrap_or(false) {
+        window.unmaximize().map_err(|e| e.to_string())
+    } else {
+        window.maximize().map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn app_close(window: tauri::Window) -> Result<(), String> {
+    window.close().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn quick_hide(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("quick") {
+        win.hide().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn quick_set_pinned(app: tauri::AppHandle, pinned: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("quick") {
+        win.set_always_on_top(pinned || true)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_main_from_quick(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(q) = app.get_webview_window("quick") {
+        let _ = q.hide();
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn replace_selection_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
+    if let Some(q) = app.get_webview_window("quick") {
+        let _ = q.hide();
+    }
+    std::thread::spawn(move || {
+        quick_capture::replace_selection(&text);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_device_and_providers(state: State<'_, AppState>) -> Result<DeviceAndProviders, String> {
+    let device = detect_device_capabilities(&state.models_dir);
+    let reg = state.current_registry();
+    let mut providers = Vec::new();
+    for id in reg.list_ids() {
+        if let Some(p) = reg.get(&id) {
+            if let Ok(status) = p.check_connection().await {
+                providers.push(status);
+            }
+        }
+    }
+    Ok(DeviceAndProviders { device, providers })
+}
+
+#[tauri::command]
+async fn list_provider_models(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<Vec<ModelInfo>, String> {
+    let reg = state.current_registry();
+    let provider = reg
+        .get(&provider_id)
+        .ok_or_else(|| format!("未找到模型供应商：{provider_id}"))?;
+    provider
+        .list_models()
+        .await
+        .map_err(|e| TranslationError::from(e).message)
+}
+
+#[tauri::command]
+fn list_recommended_models() -> Result<Vec<RecommendedModel>, String> {
+    load_catalog()
+}
+
+#[tauri::command]
+async fn download_model(
+    state: State<'_, AppState>,
+    provider_id: String,
+    model_id: String,
+    use_hugging_face: bool,
+    on_event: Channel<DownloadEvent>,
+) -> Result<String, String> {
+    let cancel = CancellationToken::new();
+    let dl_id = Uuid::new_v4().to_string();
+    if let Ok(mut g) = state.active_downloads.lock() {
+        g.insert(dl_id.clone(), cancel.clone());
+    }
+
+    let mut rx = if provider_id == LITERT_PROVIDER_ID {
+        let catalog = load_catalog()?;
+        let entry = catalog
+            .into_iter()
+            .find(|m| m.id == model_id && m.provider == LITERT_PROVIDER_ID)
+            .ok_or_else(|| format!("未在推荐清单中找到模型：{model_id}"))?;
+        let key = if use_hugging_face {
+            "huggingface"
+        } else {
+            "cn_mirror"
+        };
+        let url = entry
+            .download_urls
+            .get(key)
+            .cloned()
+            .ok_or_else(|| format!("未配置 {key} 下载地址"))?;
+        download_model_with_progress(model_id, url, state.models_dir.clone(), cancel).await
+    } else if provider_id == OLLAMA_PROVIDER_ID {
+        let ollama_url = state
+            .storage
+            .get_setting("ollama.url")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.to_string());
+        let ol = OllamaProvider::new(OllamaConfig {
+            endpoint: ollama_url,
+            ..OllamaConfig::default()
+        })
+        .map_err(|e| TranslationError::from(e).message)?;
+        ol.pull_model(&model_id, cancel)
+            .await
+            .map_err(|e| TranslationError::from(e).message)?
+    } else {
+        return Err(format!("供应商 {provider_id} 不支持本地模型下载"));
+    };
+
+    let active_downloads = Arc::clone(&state.active_downloads);
+    let dl_id_clone = dl_id.clone();
+    tokio::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            let _ = on_event.send(ev);
+        }
+        if let Ok(mut g) = active_downloads.lock() {
+            g.remove(&dl_id_clone);
+        }
+    });
+
+    Ok(dl_id)
+}
+
+#[tauri::command]
+fn cancel_model_download(state: State<'_, AppState>, download_id: String) -> Result<(), String> {
+    if let Ok(g) = state.active_downloads.lock() {
+        if let Some(tok) = g.get(&download_id) {
+            tok.cancel();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_provider_model(
+    state: State<'_, AppState>,
+    provider_id: String,
+    model_id: String,
+) -> Result<(), String> {
+    if provider_id == LITERT_PROVIDER_ID {
+        state.litert.unload_engine();
+        delete_litert_model(&state.models_dir, &model_id)
+    } else if provider_id == OLLAMA_PROVIDER_ID {
+        let ollama_url = state
+            .storage
+            .get_setting("ollama.url")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.to_string());
+        let ol = OllamaProvider::new(OllamaConfig {
+            endpoint: ollama_url,
+            ..OllamaConfig::default()
+        })
+        .map_err(|e| TranslationError::from(e).message)?;
+        ol.delete_model(&model_id)
+            .await
+            .map_err(|e| TranslationError::from(e).message)
+    } else {
+        Err(format!("不支持删除 {provider_id} 的模型"))
+    }
+}
+
+#[tauri::command]
+async fn translate_stream(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    request: TranslateRequestDto,
+    on_event: Channel<TranslationEvent>,
+) -> Result<String, String> {
+    let mode = TranslationMode::from_name(&request.mode)
+        .ok_or_else(|| format!("不支持的翻译模式：{}", request.mode))?;
+
+    let mut req = TranslationRequest::new(
+        request.source_text,
+        Language::from_code(&request.source_language),
+        Language::from_code(&request.target_language),
+    );
+    req.mode = mode;
+    req.context = request.context;
+    req.provider_id = request.provider_id;
+    req.model_id = request.model_id;
+
+    let req_id = req.id.clone();
+    let service = state.build_service();
+    let mut stream = service
+        .translate_stream(req)
+        .await
+        .map_err(|e| format!("{}（{}）", e.message, e.suggestion))?;
+
+    if let Ok(mut g) = state.active_translations.lock() {
+        g.insert(req_id.clone(), Arc::clone(&service));
+    }
+
+    let active_map = Arc::clone(&state.active_translations);
+    let req_id_clone = req_id.clone();
+
+    tokio::spawn(async move {
+        while let Some(ev) = stream.receiver.recv().await {
+            if let TranslationEvent::Completed(ref res) = ev {
+                let st = app.state::<AppState>();
+                let _ = st.storage.add_history(
+                    &res.source_text,
+                    &res.translated_text,
+                    res.detected_language.as_ref().map(|l| l.prompt_name()),
+                    None,
+                    Some(&res.provider_id),
+                    Some(&res.model_id),
+                    None,
+                );
+            }
+            let _ = on_event.send(ev);
+        }
+        if let Ok(mut g) = active_map.lock() {
+            g.remove(&req_id_clone);
+        }
+    });
+
+    Ok(req_id)
+}
+
+#[tauri::command]
+async fn cancel_translation(state: State<'_, AppState>, request_id: String) -> Result<(), String> {
+    let svc = {
+        let g = state
+            .active_translations
+            .lock()
+            .map_err(|_| "任务表锁定异常".to_string())?;
+        g.get(&request_id).cloned()
+    };
+    if let Some(s) = svc {
+        let _ = s.cancel(&request_id).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_settings_snapshot(state: State<'_, AppState>) -> Result<AppSettingsSnapshot, String> {
+    Ok(AppSettingsSnapshot {
+        default_provider: state
+            .storage
+            .get_setting("general.default_provider")?
+            .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string()),
+        default_model: state
+            .storage
+            .get_setting("general.default_model")?
+            .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string()),
+        default_mode: state
+            .storage
+            .get_setting("general.default_mode")?
+            .unwrap_or_else(|| "faithful".to_string()),
+        shortcut: state
+            .storage
+            .get_setting("shortcuts.quick_translate")?
+            .unwrap_or_else(|| DEFAULT_SHORTCUT.to_string()),
+        history_enabled: state.storage.is_history_enabled(),
+        ollama_url: state
+            .storage
+            .get_setting("ollama.url")?
+            .unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.to_string()),
+        openai_base_url: state
+            .storage
+            .get_setting("openai.base_url")?
+            .unwrap_or_else(|| "https://api.openai.com/v1".to_string()),
+        openai_model: state
+            .storage
+            .get_setting("openai.model")?
+            .unwrap_or_else(|| "gpt-4o-mini".to_string()),
+        openai_has_key: state
+            .creds
+            .get_api_key("openai")
+            .ok()
+            .flatten()
+            .map(|k| !k.trim().is_empty())
+            .unwrap_or(false),
+        anthropic_model: state
+            .storage
+            .get_setting("anthropic.model")?
+            .unwrap_or_else(|| "claude-sonnet-4-20250514".to_string()),
+        anthropic_has_key: state
+            .creds
+            .get_api_key(ANTHROPIC_PROVIDER_ID)
+            .ok()
+            .flatten()
+            .map(|k| !k.trim().is_empty())
+            .unwrap_or(false),
+    })
+}
+
+#[tauri::command]
+fn save_general_settings(
+    state: State<'_, AppState>,
+    default_provider: String,
+    default_model: String,
+    default_mode: String,
+    ollama_url: String,
+    history_enabled: bool,
+) -> Result<(), String> {
+    state
+        .storage
+        .set_setting("general.default_provider", &default_provider)?;
+    state
+        .storage
+        .set_setting("general.default_model", &default_model)?;
+    state
+        .storage
+        .set_setting("general.default_mode", &default_mode)?;
+    state.storage.set_setting("ollama.url", &ollama_url)?;
+    state.storage.set_setting(
+        "privacy.history_enabled",
+        if history_enabled { "true" } else { "false" },
+    )?;
+    state.rebuild_registry();
+    Ok(())
+}
+
+#[tauri::command]
+async fn save_cloud_provider(
+    state: State<'_, AppState>,
+    provider_id: String,
+    base_url: Option<String>,
+    model_id: String,
+    api_key: Option<String>,
+) -> Result<ConnectionStatus, String> {
+    if let Some(key) = api_key {
+        if !key.trim().is_empty() {
+            state.creds.set_api_key(&provider_id, key.trim())?;
+        }
+    }
+    if provider_id == "openai" {
+        if let Some(url) = base_url {
+            state.storage.set_setting("openai.base_url", &url)?;
+        }
+        state.storage.set_setting("openai.model", &model_id)?;
+    } else if provider_id == ANTHROPIC_PROVIDER_ID {
+        state.storage.set_setting("anthropic.model", &model_id)?;
+    }
+    state.rebuild_registry();
+    let reg = state.current_registry();
+    let provider = reg
+        .get(&provider_id)
+        .ok_or_else(|| format!("未找到供应商：{provider_id}"))?;
+    provider
+        .check_connection()
+        .await
+        .map_err(|e| TranslationError::from(e).message)
+}
+
+#[tauri::command]
+fn update_global_shortcut(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    shortcut: String,
+) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    register_quick_shortcut(&app, &shortcut)?;
+    state
+        .storage
+        .set_setting("shortcuts.quick_translate", &shortcut)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn list_history(state: State<'_, AppState>, query: Option<String>) -> Result<Vec<HistoryRecord>, String> {
+    state.storage.list_history(query.as_deref(), 100)
+}
+
+#[tauri::command]
+fn delete_history_item(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.storage.delete_history_entry(&id)
+}
+
+#[tauri::command]
+fn clear_all_history(state: State<'_, AppState>) -> Result<(), String> {
+    state.storage.clear_history()
+}
+
+fn register_quick_shortcut(app: &tauri::AppHandle, shortcut: &str) -> Result<(), String> {
+    let app_handle = app.clone();
+    app.global_shortcut()
+        .on_shortcut(shortcut, move |_app, _shortcut, event| {
+            if event.state() != ShortcutState::Pressed {
+                return;
+            }
+            let handle = app_handle.clone();
+            std::thread::spawn(move || {
+                let captured = quick_capture::capture_selection_or_clipboard();
+                if let Some(win) = handle.get_webview_window("quick") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                    let _ = win.emit("quick-translate:open", captured);
+                }
+            });
+        })
+        .map_err(|e| format!("快捷键 {shortcut} 注册失败：{e}"))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .setup(|app| {
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| PathBuf::from("."));
+            let state = AppState::new(app_data_dir)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+            let shortcut = state
+                .storage
+                .get_setting("shortcuts.quick_translate")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| DEFAULT_SHORTCUT.to_string());
+
+            app.manage(state);
+            let _ = register_quick_shortcut(app.handle(), &shortcut);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_minimize,
+            app_toggle_maximize,
+            app_close,
+            quick_hide,
+            quick_set_pinned,
+            open_main_from_quick,
+            replace_selection_text,
+            get_device_and_providers,
+            list_provider_models,
+            list_recommended_models,
+            download_model,
+            cancel_model_download,
+            delete_provider_model,
+            translate_stream,
+            cancel_translation,
+            get_settings_snapshot,
+            save_general_settings,
+            save_cloud_provider,
+            update_global_shortcut,
+            list_history,
+            delete_history_item,
+            clear_all_history,
+        ])
+        .run(tauri::generate_context!())
+        .expect("CAN Translate 启动失败");
+}

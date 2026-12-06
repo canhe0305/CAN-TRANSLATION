@@ -1,0 +1,47 @@
+[workspace]
+
+[package]
+name = "can-translate"
+version = "0.1.0"
+description = "CAN Translate - Local-first AI Translation Desktop"
+authors = ["CAN Translate Team"]
+edition = "2021"
+
+[lib]
+name = "can_translate_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "can-translate"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+can-translate-core = { path = "../../../crates/can-translate-core" }
+can-translate-platform = { path = "../../../crates/can-translate-platform" }
+can-translate-providers = { path = "../../../crates/can-translate-providers" }
+can-translate-storage = { path = "../../../crates/can-translate-storage" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-global-shortcut = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
