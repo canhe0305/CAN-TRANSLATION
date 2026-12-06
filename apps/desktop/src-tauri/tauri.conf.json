@@ -31,28 +31,6 @@
         "visible": false,
         "skipTaskbar": true,
         "alwaysOnTop": true
-      },
-      {
-        "label": "subtitle",
-        "title": "CAN 同声传译字幕",
-        "url": "index.html#subtitle",
-        "width": 760,
-        "height": 230,
-        "minWidth": 460,
-        "minHeight": 160,
-        "decorations": false,
-        "visible": false,
-        "alwaysOnTop": true
-      },
-      {
-        "label": "snip",
-        "title": "CAN Screenshot Snip",
-        "url": "index.html#snip",
-        "fullscreen": true,
-        "decorations": false,
-        "visible": false,
-        "skipTaskbar": true,
-        "alwaysOnTop": true
       }
     ],
     "security": {

@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use tauri::ipc::Channel;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager, State, WindowEvent};
+use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -723,31 +723,46 @@ fn spawn_litert_warmup(
                 detail: Some(err.to_string()),
             },
         };
-        let text_ok = next.status == "ready";
         if let Ok(mut g) = warmup_status.lock() {
             *g = next.clone();
         }
         let _ = app.emit("litert:warmup", next);
-
-        // Immediately pre-warm the audio encoder graph so Live Meeting mode starts with 0 cold-start lag.
-        if text_ok {
-            match litert.warmup_audio(&model_id).await {
-                Ok(ams) => {
-                    audio_warmed.store(true, Ordering::Relaxed);
-                    let _ = app.emit(
-                        "litert:audio-warmup",
-                        serde_json::json!({ "status": "ready", "duration_ms": ams }),
-                    );
-                }
-                Err(_) => {
-                    let _ = app.emit(
-                        "litert:audio-warmup",
-                        serde_json::json!({ "status": "idle" }),
-                    );
-                }
-            }
-        }
+        // Audio encoder is warmed lazily when user opens Live Meeting, keeping startup ~1.5s & lean.
+        let _ = audio_warmed;
     });
+}
+
+fn ensure_subtitle_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    if let Some(win) = app.get_webview_window("subtitle") {
+        return Ok(win);
+    }
+    WebviewWindowBuilder::new(
+        app,
+        "subtitle",
+        WebviewUrl::App("index.html#subtitle".into()),
+    )
+    .title("CAN 同声传译字幕")
+    .inner_size(760.0, 230.0)
+    .min_inner_size(460.0, 160.0)
+    .decorations(false)
+    .always_on_top(true)
+    .build()
+    .map_err(|e| format!("创建同声传译窗口失败：{e}"))
+}
+
+fn ensure_snip_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    if let Some(win) = app.get_webview_window("snip") {
+        return Ok(win);
+    }
+    WebviewWindowBuilder::new(app, "snip", WebviewUrl::App("index.html#snip".into()))
+        .title("CAN Screenshot Snip")
+        .fullscreen(true)
+        .decorations(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("创建截屏窗口失败：{e}"))
 }
 
 #[tauri::command]
@@ -757,6 +772,12 @@ fn get_audio_warmup_ready(state: State<'_, AppState>) -> bool {
 
 #[tauri::command]
 fn open_subtitle_window(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let win = ensure_subtitle_window(&app)?;
+    let _ = win.unminimize();
+    let _ = win.set_always_on_top(true);
+    win.show().map_err(|e| e.to_string())?;
+    let _ = win.set_focus();
+
     if !state.audio_warmed.load(Ordering::Relaxed) {
         let model_id = state
             .storage
@@ -779,12 +800,6 @@ fn open_subtitle_window(app: tauri::AppHandle, state: State<'_, AppState>) -> Re
             }
         });
     }
-    if let Some(win) = app.get_webview_window("subtitle") {
-        let _ = win.unminimize();
-        let _ = win.set_always_on_top(true);
-        win.show().map_err(|e| e.to_string())?;
-        let _ = win.set_focus();
-    }
     Ok(())
 }
 
@@ -806,13 +821,18 @@ fn start_screenshot_snip(app: tauri::AppHandle, state: State<'_, AppState>) -> R
         *guard = Some(raw);
     }
 
-    if let Some(snip) = app.get_webview_window("snip") {
-        let _ = snip.set_fullscreen(true);
-        let _ = snip.set_always_on_top(true);
-        snip.show().map_err(|e| e.to_string())?;
-        let _ = snip.set_focus();
-        let _ = snip.emit("snip:ready", serde_json::json!({ "image": data_url }));
-    }
+    let snip = ensure_snip_window(&app)?;
+    let _ = snip.set_fullscreen(true);
+    let _ = snip.set_always_on_top(true);
+    snip.show().map_err(|e| e.to_string())?;
+    let _ = snip.set_focus();
+    // Small delay when freshly created so WebView listener is attached before image arrives.
+    let snip_clone = snip.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = snip_clone.emit("snip:ready", serde_json::json!({ "image": data_url }));
+        tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+        let _ = snip_clone.emit("snip:ready", serde_json::json!({ "image": data_url }));
+    });
     Ok(())
 }
 
@@ -1302,15 +1322,26 @@ pub fn run() {
                                     }
                                     let h2 = handle.clone();
                                     let _ = handle.run_on_main_thread(move || {
-                                        if let Some(snip) = h2.get_webview_window("snip") {
+                                        if let Ok(snip) = ensure_snip_window(&h2) {
                                             let _ = snip.set_fullscreen(true);
                                             let _ = snip.set_always_on_top(true);
                                             let _ = snip.show();
                                             let _ = snip.set_focus();
-                                            let _ = snip.emit(
-                                                "snip:ready",
-                                                serde_json::json!({ "image": data_url }),
-                                            );
+                                            let s2 = snip.clone();
+                                            tauri::async_runtime::spawn(async move {
+                                                let _ = s2.emit(
+                                                    "snip:ready",
+                                                    serde_json::json!({ "image": data_url }),
+                                                );
+                                                tokio::time::sleep(
+                                                    std::time::Duration::from_millis(180),
+                                                )
+                                                .await;
+                                                let _ = s2.emit(
+                                                    "snip:ready",
+                                                    serde_json::json!({ "image": data_url }),
+                                                );
+                                            });
                                         }
                                     });
                                 }
@@ -1403,7 +1434,7 @@ pub fn run() {
                                 }
                             }
                             "tray_sub" => {
-                                if let Some(w) = app_handle.get_webview_window("subtitle") {
+                                if let Ok(w) = ensure_subtitle_window(app_handle) {
                                     let _ = w.show();
                                     let _ = w.unminimize();
                                     let _ = w.set_focus();

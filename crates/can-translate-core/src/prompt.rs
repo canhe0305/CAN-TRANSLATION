@@ -46,55 +46,31 @@ pub fn build_prepared_request(
     let target_desc = request.target_language.prompt_name();
 
     let mut system_prompt = format!(
-        "You are a professional translator. Translate from {source_desc} into {target_desc}.\n\
-         Strict rules (Whitepaper §5.3):\n\
-         1. Preserve all source facts accurately.\n\
-         2. Preserve all logical and argumentative relationships.\n\
-         3. Do not add explanations, notes, or commentary.\n\
-         4. Do not omit or skip any content.\n\
-         5. Preserve proper nouns accurately.\n\
-         6. Preserve numbers, units, dates, and citations exactly.\n\
-         7. Preserve paragraph structure and line breaks.\n\
-         8. Never summarize or condense the source text.\n\
-         9. Output ONLY the translated text with no prefix or suffix framing.\n\
-         10. When encountering an uncertain specialized term, do not invent a translation; keep the original term or provide the standard form conservatively.\n\
-         Mode guidance: {}",
+        "Translate {source_desc} to {target_desc}. {} Output ONLY the translation, with no notes, explanations, or omissions. Preserve all facts, proper nouns, numbers, units, dates, and paragraph breaks.",
         mode_instruction(request.mode)
     );
 
     if has_placeholders {
-        system_prompt.push_str(
-            "\n11. Keep every placeholder token matching [[CAN_KEEP_N]] completely unchanged in place.",
-        );
+        system_prompt.push_str(" Keep every [[CAN_KEEP_N]] token unchanged.");
     }
 
     let effective_context = context_override.unwrap_or_else(|| request.effective_context());
     let user_prompt = match effective_context {
-        TranslationContext::None => format!(
-            "Translate the following {source_desc} text into {target_desc} (output ONLY the translation):\n{masked_source_text}"
-        ),
+        TranslationContext::None => masked_source_text.to_string(),
         TranslationContext::UserContext(ctx) => {
             let bounded = truncate_context(&ctx, MAX_CONTEXT_CHARS);
             if bounded.is_empty() {
-                format!(
-                    "Translate the following {source_desc} text into {target_desc} (output ONLY the translation):\n{masked_source_text}"
-                )
+                masked_source_text.to_string()
             } else {
-                format!(
-                    "Background context (for disambiguation only, do NOT translate this section):\n{bounded}\n\nTranslate the following {source_desc} text into {target_desc} (output ONLY the translation):\n{masked_source_text}"
-                )
+                format!("Context (do not translate):\n{bounded}\n\nText:\n{masked_source_text}")
             }
         }
         TranslationContext::PreviousText(prev) => {
             let bounded = truncate_context(&prev, MAX_CONTEXT_CHARS);
             if bounded.is_empty() {
-                format!(
-                    "Translate the following {source_desc} text into {target_desc} (output ONLY the translation):\n{masked_source_text}"
-                )
+                masked_source_text.to_string()
             } else {
-                format!(
-                    "Preceding translated context (for continuity only, do NOT repeat or translate this section):\n{bounded}\n\nTranslate the following {source_desc} text into {target_desc} (output ONLY the translation):\n{masked_source_text}"
-                )
+                format!("Preceding translated context (do not translate):\n{bounded}\n\nText:\n{masked_source_text}")
             }
         }
     };

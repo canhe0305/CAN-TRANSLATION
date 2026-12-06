@@ -84,6 +84,10 @@ struct LiteRtLmConversationOptionalArgs {
     _private: [u8; 0],
 }
 #[repr(C)]
+struct LiteRtLmThinkingConfig {
+    _private: [u8; 0],
+}
+#[repr(C)]
 struct LiteRtLmStreamChunk {
     _private: [u8; 0],
 }
@@ -101,6 +105,14 @@ type FnEngineSettingsCreate = unsafe extern "C" fn(
 ) -> c_int;
 type FnEngineSettingsSetCacheDir =
     unsafe extern "C" fn(*mut LiteRtLmEngineSettings, *const c_char) -> c_int;
+type FnEngineSettingsSetMaxNumTokens =
+    unsafe extern "C" fn(*mut LiteRtLmEngineSettings, c_int) -> c_int;
+type FnEngineSettingsSetParallelSectionLoading =
+    unsafe extern "C" fn(*mut LiteRtLmEngineSettings, bool) -> c_int;
+type FnEngineSettingsSetGpuDecodeStepsPerSync =
+    unsafe extern "C" fn(*mut LiteRtLmEngineSettings, c_int) -> c_int;
+type FnEngineSettingsSetGpuWaitForWeightUploads =
+    unsafe extern "C" fn(*mut LiteRtLmEngineSettings, bool) -> c_int;
 type FnEngineSettingsDelete = unsafe extern "C" fn(*mut LiteRtLmEngineSettings);
 type FnEngineCreate =
     unsafe extern "C" fn(*const LiteRtLmEngineSettings, *mut *mut LiteRtLmEngine) -> c_int;
@@ -110,6 +122,14 @@ type FnConversationConfigCreate =
     unsafe extern "C" fn(*mut *mut LiteRtLmConversationConfig) -> c_int;
 type FnConversationConfigSetSystemMessage =
     unsafe extern "C" fn(*mut LiteRtLmConversationConfig, *const c_char) -> c_int;
+type FnConversationConfigSetEnableConstrainedDecoding =
+    unsafe extern "C" fn(*mut LiteRtLmConversationConfig, bool) -> c_int;
+type FnThinkingConfigCreate = unsafe extern "C" fn(*mut *mut LiteRtLmThinkingConfig) -> c_int;
+type FnThinkingConfigSetEnableThinking =
+    unsafe extern "C" fn(*mut LiteRtLmThinkingConfig, bool) -> c_int;
+type FnThinkingConfigDelete = unsafe extern "C" fn(*mut LiteRtLmThinkingConfig);
+type FnConversationConfigSetThinkingConfig =
+    unsafe extern "C" fn(*mut LiteRtLmConversationConfig, *const LiteRtLmThinkingConfig) -> c_int;
 type FnConversationConfigDelete = unsafe extern "C" fn(*mut LiteRtLmConversationConfig);
 
 type FnConversationCreate = unsafe extern "C" fn(
@@ -117,6 +137,8 @@ type FnConversationCreate = unsafe extern "C" fn(
     *mut LiteRtLmConversationConfig,
     *mut *mut LiteRtLmConversation,
 ) -> c_int;
+type FnConversationClone =
+    unsafe extern "C" fn(*mut LiteRtLmConversation, *mut *mut LiteRtLmConversation) -> c_int;
 type FnConversationDelete = unsafe extern "C" fn(*mut LiteRtLmConversation);
 type FnConversationSendMessageStream = unsafe extern "C" fn(
     *mut LiteRtLmConversation,
@@ -142,13 +164,25 @@ struct LiteRtApi {
     get_last_error_message: FnGetLastErrorMessage,
     engine_settings_create: FnEngineSettingsCreate,
     engine_settings_set_cache_dir: FnEngineSettingsSetCacheDir,
+    engine_settings_set_max_num_tokens: Option<FnEngineSettingsSetMaxNumTokens>,
+    engine_settings_set_parallel_section_loading: Option<FnEngineSettingsSetParallelSectionLoading>,
+    engine_settings_set_gpu_decode_steps_per_sync: Option<FnEngineSettingsSetGpuDecodeStepsPerSync>,
+    engine_settings_set_gpu_wait_for_weight_uploads:
+        Option<FnEngineSettingsSetGpuWaitForWeightUploads>,
     engine_settings_delete: FnEngineSettingsDelete,
     engine_create: FnEngineCreate,
     engine_delete: FnEngineDelete,
     conversation_config_create: FnConversationConfigCreate,
     conversation_config_set_system_message: FnConversationConfigSetSystemMessage,
+    conversation_config_set_enable_constrained_decoding:
+        Option<FnConversationConfigSetEnableConstrainedDecoding>,
+    thinking_config_create: Option<FnThinkingConfigCreate>,
+    thinking_config_set_enable_thinking: Option<FnThinkingConfigSetEnableThinking>,
+    thinking_config_delete: Option<FnThinkingConfigDelete>,
+    conversation_config_set_thinking_config: Option<FnConversationConfigSetThinkingConfig>,
     conversation_config_delete: FnConversationConfigDelete,
     conversation_create: FnConversationCreate,
+    conversation_clone: Option<FnConversationClone>,
     conversation_delete: FnConversationDelete,
     conversation_send_message_stream: FnConversationSendMessageStream,
     conversation_cancel_process: FnConversationCancelProcess,
@@ -188,6 +222,26 @@ impl LiteRtApi {
                     &lib,
                     b"litert_lm_engine_settings_set_cache_dir\0",
                 )?,
+                engine_settings_set_max_num_tokens: load_sym(
+                    &lib,
+                    b"litert_lm_engine_settings_set_max_num_tokens\0",
+                )
+                .ok(),
+                engine_settings_set_parallel_section_loading: load_sym(
+                    &lib,
+                    b"litert_lm_engine_settings_set_parallel_file_section_loading\0",
+                )
+                .ok(),
+                engine_settings_set_gpu_decode_steps_per_sync: load_sym(
+                    &lib,
+                    b"litert_lm_engine_settings_set_gpu_decode_steps_per_sync\0",
+                )
+                .ok(),
+                engine_settings_set_gpu_wait_for_weight_uploads: load_sym(
+                    &lib,
+                    b"litert_lm_engine_settings_set_gpu_wait_for_weight_uploads\0",
+                )
+                .ok(),
                 engine_settings_delete: load_sym(&lib, b"litert_lm_engine_settings_delete\0")?,
                 engine_create: load_sym(&lib, b"litert_lm_engine_create\0")?,
                 engine_delete: load_sym(&lib, b"litert_lm_engine_delete\0")?,
@@ -199,11 +253,29 @@ impl LiteRtApi {
                     &lib,
                     b"litert_lm_conversation_config_set_system_message\0",
                 )?,
+                conversation_config_set_enable_constrained_decoding: load_sym(
+                    &lib,
+                    b"litert_lm_conversation_config_set_enable_constrained_decoding\0",
+                )
+                .ok(),
+                thinking_config_create: load_sym(&lib, b"litert_lm_thinking_config_create\0").ok(),
+                thinking_config_set_enable_thinking: load_sym(
+                    &lib,
+                    b"litert_lm_thinking_config_set_enable_thinking\0",
+                )
+                .ok(),
+                thinking_config_delete: load_sym(&lib, b"litert_lm_thinking_config_delete\0").ok(),
+                conversation_config_set_thinking_config: load_sym(
+                    &lib,
+                    b"litert_lm_conversation_config_set_thinking_config\0",
+                )
+                .ok(),
                 conversation_config_delete: load_sym(
                     &lib,
                     b"litert_lm_conversation_config_delete\0",
                 )?,
                 conversation_create: load_sym(&lib, b"litert_lm_conversation_create\0")?,
+                conversation_clone: load_sym(&lib, b"litert_lm_conversation_clone\0").ok(),
                 conversation_delete: load_sym(&lib, b"litert_lm_conversation_delete\0")?,
                 conversation_send_message_stream: load_sym(
                     &lib,
@@ -263,14 +335,18 @@ impl LiteRtApi {
 struct LoadedEngine {
     model_path: PathBuf,
     backend: LiteRtBackend,
+    audio_enabled: bool,
     ptr: *mut LiteRtLmEngine,
     api: Arc<LiteRtApi>,
+    cached_base_conv: Option<(String, ConversationHandle)>,
 }
 
 unsafe impl Send for LoadedEngine {}
 
 impl Drop for LoadedEngine {
     fn drop(&mut self) {
+        // Must drop any cached conversation BEFORE deleting the parent engine.
+        self.cached_base_conv = None;
         if !self.ptr.is_null() {
             unsafe { (self.api.engine_delete)(self.ptr) };
             self.ptr = std::ptr::null_mut();
@@ -369,8 +445,9 @@ impl LiteRtProvider {
 
         if needs_load {
             *engine_guard = None;
+            // Fast text-only startup (~1.5s): skip the heavy audio encoder until Live Meeting is opened.
             let loaded = tokio::task::spawn_blocking(move || {
-                create_engine_blocking(&api, &model_path, backend, cache_dir.as_deref())
+                create_engine_blocking(&api, &model_path, backend, cache_dir.as_deref(), false)
             })
             .await
             .map_err(|e| ProviderError::InvalidResponse {
@@ -407,7 +484,11 @@ impl LiteRtProvider {
 
         let mut engine_guard = self.engine_lock.lock().await;
         let needs_load = match engine_guard.as_ref() {
-            Some(existing) => existing.model_path != model_path || existing.backend != backend,
+            Some(existing) => {
+                existing.model_path != model_path
+                    || existing.backend != backend
+                    || !existing.audio_enabled
+            }
             None => true,
         };
         if needs_load {
@@ -415,7 +496,9 @@ impl LiteRtProvider {
             let loaded = tokio::task::spawn_blocking({
                 let api = Arc::clone(&api);
                 let model_path = model_path.clone();
-                move || create_engine_blocking(&api, &model_path, backend, cache_dir.as_deref())
+                move || {
+                    create_engine_blocking(&api, &model_path, backend, cache_dir.as_deref(), true)
+                }
             })
             .await
             .map_err(|e| ProviderError::InvalidResponse {
@@ -424,8 +507,8 @@ impl LiteRtProvider {
             *engine_guard = Some(loaded);
         }
 
-        let engine_ref = engine_guard
-            .as_ref()
+        let engine_mut = engine_guard
+            .as_mut()
             .ok_or_else(|| ProviderError::InvalidResponse {
                 detail: "LiteRT-LM engine missing after warmup".to_string(),
             })?;
@@ -445,7 +528,7 @@ impl LiteRtProvider {
         .to_string();
         let user_c = to_cstring(&user_json)?;
 
-        let conv = create_conversation_blocking(&api, engine_ref, system_prompt)?;
+        let conv = get_or_clone_conversation_blocking(&api, engine_mut, system_prompt)?;
         let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<RawChunkEvent>();
         let cb_ptr = SendCallbackPtr::new(CallbackContext {
             api: Arc::clone(&api),
@@ -719,13 +802,12 @@ fn create_engine_blocking(
     model_path: &Path,
     backend: LiteRtBackend,
     cache_dir: Option<&Path>,
+    enable_audio: bool,
 ) -> Result<LoadedEngine, ProviderError> {
     let model_c = to_cstring(&model_path.to_string_lossy())?;
     let backend_c = to_cstring(backend.as_str())?;
     let audio_cpu_c = to_cstring("cpu")?;
 
-    // Try initializing with audio encoder ("cpu") so Gemma 4 E2B/E4B can also run
-    // real-time meeting speech translation; gracefully fall back to text-only if unsupported.
     let try_create = |with_audio: bool| -> Result<LoadedEngine, ProviderError> {
         unsafe {
             let mut settings: *mut LiteRtLmEngineSettings = std::ptr::null_mut();
@@ -734,6 +816,7 @@ fn create_engine_blocking(
             } else {
                 std::ptr::null()
             };
+            // Never load unused vision encoder (we use fast native WinRT OCR instead).
             let st = (api.engine_settings_create)(
                 model_c.as_ptr(),
                 backend_c.as_ptr(),
@@ -745,6 +828,21 @@ fn create_engine_blocking(
                 return Err(ProviderError::InvalidResponse {
                     detail: format!("engine_settings_create failed ({st}): {}", api.last_error()),
                 });
+            }
+
+            // Strip Google chatbot overhead: cap KV cache to 2048 tokens, parallelize section loading,
+            // batch GPU decode syncs, and avoid blocking on weight uploads.
+            if let Some(f) = api.engine_settings_set_max_num_tokens {
+                let _ = f(settings, 2048);
+            }
+            if let Some(f) = api.engine_settings_set_parallel_section_loading {
+                let _ = f(settings, true);
+            }
+            if let Some(f) = api.engine_settings_set_gpu_decode_steps_per_sync {
+                let _ = f(settings, 4);
+            }
+            if let Some(f) = api.engine_settings_set_gpu_wait_for_weight_uploads {
+                let _ = f(settings, false);
             }
 
             if let Some(dir) = cache_dir {
@@ -767,13 +865,19 @@ fn create_engine_blocking(
             Ok(LoadedEngine {
                 model_path: model_path.to_path_buf(),
                 backend,
+                audio_enabled: with_audio,
                 ptr: engine_ptr,
                 api: Arc::clone(api),
+                cached_base_conv: None,
             })
         }
     };
 
-    try_create(true).or_else(|_| try_create(false))
+    if enable_audio {
+        try_create(true).or_else(|_| try_create(false))
+    } else {
+        try_create(false)
+    }
 }
 
 fn build_silent_wav_16k_mono(num_samples: usize) -> Vec<u8> {
@@ -849,6 +953,24 @@ fn create_conversation_blocking(
             });
         }
 
+        // Disable unnecessary chatbot features: constrained decoding FSM & thinking channel.
+        if let Some(f) = api.conversation_config_set_enable_constrained_decoding {
+            let _ = f(cfg, false);
+        }
+        if let (Some(t_create), Some(t_set), Some(t_apply), Some(t_del)) = (
+            api.thinking_config_create,
+            api.thinking_config_set_enable_thinking,
+            api.conversation_config_set_thinking_config,
+            api.thinking_config_delete,
+        ) {
+            let mut t_cfg: *mut LiteRtLmThinkingConfig = std::ptr::null_mut();
+            if t_create(&mut t_cfg) == 0 && !t_cfg.is_null() {
+                let _ = t_set(t_cfg, false);
+                let _ = t_apply(cfg, t_cfg);
+                t_del(t_cfg);
+            }
+        }
+
         let st_sys = (api.conversation_config_set_system_message)(cfg, sys_json.as_ptr());
         if st_sys != 0 {
             (api.conversation_config_delete)(cfg);
@@ -872,6 +994,37 @@ fn create_conversation_blocking(
             api: Arc::clone(api),
         })
     }
+}
+
+/// Reuse a pre-configured base Conversation via `litert_lm_conversation_clone` when the
+/// system prompt matches, avoiding repeated config/template/prefill setup on every translation.
+fn get_or_clone_conversation_blocking(
+    api: &Arc<LiteRtApi>,
+    engine: &mut LoadedEngine,
+    system_prompt: &str,
+) -> Result<ConversationHandle, ProviderError> {
+    if let Some(clone_fn) = api.conversation_clone {
+        let needs_rebuild = match engine.cached_base_conv.as_ref() {
+            Some((cached_prompt, _)) => cached_prompt != system_prompt,
+            None => true,
+        };
+        if needs_rebuild {
+            engine.cached_base_conv = None;
+            let base = create_conversation_blocking(api, engine, system_prompt)?;
+            engine.cached_base_conv = Some((system_prompt.to_string(), base));
+        }
+        if let Some((_, base)) = engine.cached_base_conv.as_ref() {
+            let mut cloned_ptr: *mut LiteRtLmConversation = std::ptr::null_mut();
+            let st = unsafe { clone_fn(base.ptr, &mut cloned_ptr) };
+            if st == 0 && !cloned_ptr.is_null() {
+                return Ok(ConversationHandle {
+                    ptr: cloned_ptr,
+                    api: Arc::clone(api),
+                });
+            }
+        }
+    }
+    create_conversation_blocking(api, engine, system_prompt)
 }
 
 fn remove_active_task(
@@ -1059,7 +1212,7 @@ async fn run_litert_inference(
         let mp = model_path.clone();
         let cd = cache_dir.clone();
         let loaded = tokio::task::spawn_blocking(move || {
-            create_engine_blocking(&api_clone, &mp, backend, cd.as_deref())
+            create_engine_blocking(&api_clone, &mp, backend, cd.as_deref(), false)
         })
         .await
         .map_err(|e| {
@@ -1071,13 +1224,13 @@ async fn run_litert_inference(
         *engine_guard = Some(loaded);
     }
 
-    let engine_ref = engine_guard.as_ref().ok_or_else(|| {
+    let engine_mut = engine_guard.as_mut().ok_or_else(|| {
         TranslationError::from(ProviderError::InvalidResponse {
             detail: "engine missing after load".to_string(),
         })
     })?;
 
-    let conv = create_conversation_blocking(&api, engine_ref, &prepared.system_prompt)
+    let conv = get_or_clone_conversation_blocking(&api, engine_mut, &prepared.system_prompt)
         .map_err(TranslationError::from)?;
     let user_msg = build_message_json("user", &prepared.user_prompt)
         .map_err(TranslationError::from)?;
