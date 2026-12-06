@@ -96,7 +96,7 @@ mod imp {
     };
 
     const TARGET_RATE: usize = 16_000;
-    const SPEECH_RMS_THRESHOLD: f32 = 0.016;
+    const SPEECH_RMS_THRESHOLD: f32 = 0.022;
     const VOICED_PACKETS_TO_TRIGGER: u32 = 2;
     const SOFT_PAUSE_MS: u64 = 240;
     const SILENCE_CUT_MS: u64 = 380;

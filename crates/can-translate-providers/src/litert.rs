@@ -733,12 +733,8 @@ impl LiteRtProvider {
         );
 
         let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
-        let user_directive = match previous_context {
-            Some(ctx) if !ctx.trim().is_empty() => format!(
-                "Previous subtitle (context only, do not repeat): {ctx}\nTranslate the audio into {target_label} (output ONLY the translation):"
-            ),
-            _ => format!("Translate the audio into {target_label} (output ONLY the translation):"),
-        };
+        let user_directive =
+            format!("Translate the spoken words in this audio into {target_label}. Output ONLY the translation:");
 
         let user_json = serde_json::json!({
             "role": "user",
@@ -797,12 +793,22 @@ impl LiteRtProvider {
         }
 
         let mut full = String::new();
+        let mut streaming_unlocked = false;
         while let Some(ev) = raw_rx.recv().await {
             match ev {
                 RawChunkEvent::Text(t) => {
                     full.push_str(&t);
-                    let trimmed_check = full.trim();
-                    if !trimmed_check.starts_with('[') && !trimmed_check.starts_with("SILENCE") {
+                    if !streaming_unlocked {
+                        let check = full.trim();
+                        if check.chars().count() >= 6 {
+                            if is_filler_or_silence(check) {
+                                // Suppress silence/filler responses from ever reaching the UI.
+                                continue;
+                            }
+                            streaming_unlocked = true;
+                            on_token(&full);
+                        }
+                    } else {
                         on_token(&t);
                     }
                 }
@@ -819,6 +825,9 @@ impl LiteRtProvider {
 
         let elapsed = start.elapsed().as_millis() as u64;
         let cleaned = sanitize_asr_transcript(&full);
+        if !streaming_unlocked && !cleaned.is_empty() {
+            on_token(&cleaned);
+        }
         Ok((cleaned, elapsed))
     }
 
@@ -1163,6 +1172,32 @@ fn build_silent_wav_16k_mono(num_samples: usize) -> Vec<u8> {
     out
 }
 
+fn is_filler_or_silence(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const REJECT_PATTERNS: &[&str] = &[
+        "[silence]",
+        "silence",
+        "no clear human speech",
+        "no speech",
+        "transcribe verbatim",
+        "transcribe and translate",
+        "please provide the audio",
+        "请提供音频",
+        "请提供语音",
+        "请您提供",
+        "请提供您希望",
+        "好的，请提供",
+        "好的，请",
+        "请上传音频",
+        "请发送音频",
+        "语音助手",
+        "无法识别",
+        "没有检测到语音",
+        "没有听到",
+    ];
+    REJECT_PATTERNS.iter().any(|p| lower.contains(p))
+}
+
 fn sanitize_asr_transcript(raw: &str) -> String {
     let text = raw
         .trim()
@@ -1174,22 +1209,7 @@ fn sanitize_asr_transcript(raw: &str) -> String {
     if text.len() < 2 {
         return String::new();
     }
-    let lower = text.to_ascii_lowercase();
-    const REJECT_PATTERNS: &[&str] = &[
-        "[silence]",
-        "silence",
-        "no clear human speech",
-        "no speech",
-        "transcribe verbatim",
-        "transcribe and translate",
-        "please provide the audio",
-        "请您提供",
-        "请提供您希望",
-        "语音助手",
-        "无法识别",
-        "没有检测到语音",
-    ];
-    if REJECT_PATTERNS.iter().any(|p| lower.contains(p)) {
+    if is_filler_or_silence(&text) {
         return String::new();
     }
     text

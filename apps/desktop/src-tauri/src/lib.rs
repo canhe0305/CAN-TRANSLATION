@@ -1048,11 +1048,6 @@ fn start_live_interpret(
                     let wav = audio_capture::encode_wav_16k_mono(&pcm);
                     let seg_id = Uuid::new_v4().to_string();
                     let ts = format_hhmmss();
-                    let ctx_str = if rolling_context.is_empty() {
-                        None
-                    } else {
-                        Some(rolling_context.iter().cloned().collect::<Vec<_>>().join(" "))
-                    };
 
                     let _ = app.emit("subtitle:processing", true);
                     let mut live_dst = String::new();
@@ -1065,7 +1060,7 @@ fn start_live_interpret(
                             &resolved_model,
                             &wav,
                             &target_language,
-                            ctx_str.as_deref(),
+                            None,
                             |tok| {
                                 live_dst.push_str(tok);
                                 let _ = app_for_tok.emit(
@@ -1084,11 +1079,6 @@ fn start_live_interpret(
                     {
                         Ok((final_dst, total_ms)) => {
                             if !final_dst.trim().is_empty() {
-                                if rolling_context.len() >= 2 {
-                                    rolling_context.pop_front();
-                                }
-                                rolling_context.push_back(final_dst.clone());
-
                                 let _ = app.emit(
                                     "subtitle:segment",
                                     SubtitleSegmentPayload {
