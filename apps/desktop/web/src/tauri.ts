@@ -23,11 +23,31 @@ export const LANGUAGES = [
 ] as const;
 
 export const MODES = [
-  { id: "faithful", label: "忠实 (Faithful)" },
-  { id: "natural", label: "自然 (Natural)" },
-  { id: "academic", label: "学术 (Academic)" },
-  { id: "technical", label: "技术 (Technical)" },
-  { id: "literal", label: "直译 (Literal)" },
+  {
+    id: "faithful",
+    label: "忠实 (Faithful)",
+    desc: "严格忠实原文，不增删语义，适合绝大多数通用翻译",
+  },
+  {
+    id: "natural",
+    label: "自然 (Natural)",
+    desc: "译文更流畅地道，符合目标语言表达习惯",
+  },
+  {
+    id: "academic",
+    label: "学术 (Academic)",
+    desc: "正式严谨，保留学术术语与论文文献措辞",
+  },
+  {
+    id: "technical",
+    label: "技术 (Technical)",
+    desc: "面向工程与技术文档，精准保留 API/代码/专有名词",
+  },
+  {
+    id: "literal",
+    label: "直译 (Literal)",
+    desc: "尽量贴近原文词序与结构，便于双语对照学习",
+  },
 ] as const;
 
 export function appMinimize(): Promise<void> {
@@ -146,6 +166,10 @@ export function saveCloudProvider(params: {
 
 export function updateGlobalShortcut(shortcut: string): Promise<void> {
   return invoke("update_global_shortcut", { shortcut });
+}
+
+export function triggerQuickTranslate(text?: string): Promise<void> {
+  return invoke("trigger_quick_translate", { text: text || null });
 }
 
 export function listHistory(query?: string): Promise<HistoryRecord[]> {

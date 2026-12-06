@@ -9,6 +9,7 @@ import {
   saveCloudProvider,
   saveGeneralSettings,
   startModelDownload,
+  triggerQuickTranslate,
   updateGlobalShortcut,
 } from "../tauri";
 import type {
@@ -19,10 +20,18 @@ import type {
   RecommendedModel,
 } from "../types";
 
-type TabId = "general" | "models" | "providers" | "shortcuts" | "privacy" | "about";
+export type SettingsTabId =
+  | "general"
+  | "models"
+  | "providers"
+  | "shortcuts"
+  | "integrations"
+  | "privacy"
+  | "about";
 
 interface Props {
   open: boolean;
+  initialTab?: SettingsTabId;
   onClose: () => void;
   device: DeviceCapabilities | null;
   providers: ConnectionStatus[];
@@ -32,13 +41,15 @@ interface Props {
 
 export function SettingsModal({
   open,
+  initialTab = "general",
   onClose,
   device,
   providers,
   settings,
   onRefresh,
 }: Props) {
-  const [tab, setTab] = useState<TabId>("models");
+  const [tab, setTab] = useState<SettingsTabId>(initialTab);
+  const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
   const [recommended, setRecommended] = useState<RecommendedModel[]>([]);
   const [installedLitert, setInstalledLitert] = useState<ModelInfo[]>([]);
   const [installedOllama, setInstalledOllama] = useState<ModelInfo[]>([]);
@@ -82,6 +93,9 @@ export function SettingsModal({
 
   useEffect(() => {
     if (!open) return;
+    setTab(initialTab);
+    setShortcutMsg("");
+    setCloudFeedback("");
     void reloadModels();
     if (settings) {
       setDefaultProvider(settings.default_provider);
@@ -94,7 +108,7 @@ export function SettingsModal({
       setAnthropicModel(settings.anthropic_model);
       setShortcut(settings.shortcut);
     }
-  }, [open, settings]);
+  }, [open, initialTab, settings]);
 
   if (!open) return null;
 
@@ -128,13 +142,14 @@ export function SettingsModal({
           <nav className="cans-modal-nav">
             {(
               [
-                ["general", "General"],
-                ["models", "Models"],
-                ["providers", "Providers"],
-                ["shortcuts", "Shortcuts"],
-                ["privacy", "Privacy"],
-                ["about", "About"],
-              ] as [TabId, string][]
+                ["general", "通用 General"],
+                ["models", "本地模型 Models"],
+                ["providers", "云端 API"],
+                ["shortcuts", "全局划词 Shortcuts"],
+                ["integrations", "CLI & CAN PDF"],
+                ["privacy", "隐私 Privacy"],
+                ["about", "关于 About"],
+              ] as [SettingsTabId, string][]
             ).map(([id, label]) => (
               <button
                 key={id}
@@ -150,26 +165,37 @@ export function SettingsModal({
             {tab === "general" && (
               <>
                 <div className="cans-card">
-                  <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>默认引擎</label>
+                  <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                    此处配置与主界面底部栏、全局悬浮窗<strong>实时双向同步</strong>，修改任一处即全局生效。
+                  </div>
+                  <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>当前默认引擎</label>
                   <select
                     className="cans-select"
                     value={defaultProvider}
-                    onChange={(e) => setDefaultProvider(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setDefaultProvider(next);
+                      if (next === "openai") setDefaultModel(openaiModel);
+                      if (next === "anthropic") setDefaultModel(anthropicModel);
+                      if (next === "litert" && !defaultModel.endsWith(".litertlm")) {
+                        setDefaultModel("gemma-4-E2B-it.litertlm");
+                      }
+                    }}
                   >
                     <option value="litert">LiteRT-LM（内置零安装，默认推荐）</option>
                     <option value="ollama">Ollama（本机服务）</option>
-                    <option value="openai">OpenAI Compatible（云端）</option>
-                    <option value="anthropic">Anthropic（云端）</option>
+                    <option value="openai">OpenAI Compatible（云端 API）</option>
+                    <option value="anthropic">Anthropic（云端 API）</option>
                   </select>
 
-                  <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>默认模型 ID</label>
+                  <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>当前默认模型 ID</label>
                   <input
                     className="cans-input"
                     value={defaultModel}
                     onChange={(e) => setDefaultModel(e.target.value)}
                   />
 
-                  <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>默认翻译模式</label>
+                  <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>翻译风格（主界面与悬浮窗共用）</label>
                   <select
                     className="cans-select"
                     value={defaultMode}
@@ -181,6 +207,9 @@ export function SettingsModal({
                       </option>
                     ))}
                   </select>
+                  <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                    说明：{MODES.find((m) => m.id === defaultMode)?.desc}
+                  </div>
 
                   <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>Ollama 服务地址</label>
                   <input
@@ -361,8 +390,60 @@ export function SettingsModal({
 
             {tab === "providers" && (
               <>
+                <div className="cans-card" style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                  配置云端 API 后，点击「设为当前引擎」或在主界面底部下拉框即可随时切换；API Key 仅加密保存在 Windows 凭据管理器 / macOS Keychain 中。
+                </div>
+
+                {cloudFeedback && (
+                  <div className="cans-status-banner" style={{ fontSize: 12 }}>
+                    <span>{cloudFeedback}</span>
+                  </div>
+                )}
+
                 <div className="cans-card">
-                  <strong style={{ fontSize: 13 }}>OpenAI Compatible API</strong>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <strong style={{ fontSize: 13 }}>OpenAI Compatible API（支持 DeepSeek / OpenRouter / 自建）</strong>
+                    <span className="cans-pill">
+                      <span className={`cans-dot ${settings?.openai_has_key ? "" : "offline"}`} />
+                      {settings?.default_provider === "openai"
+                        ? "当前使用中"
+                        : settings?.openai_has_key
+                          ? "已保存 Key"
+                          : "未配置 Key"}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      className="cans-icon-btn"
+                      style={{ fontSize: 11, padding: "3px 8px" }}
+                      onClick={() => {
+                        setOpenaiUrl("https://api.openai.com/v1");
+                        setOpenaiModel("gpt-4o-mini");
+                      }}
+                    >
+                      填入 OpenAI
+                    </button>
+                    <button
+                      className="cans-icon-btn"
+                      style={{ fontSize: 11, padding: "3px 8px" }}
+                      onClick={() => {
+                        setOpenaiUrl("https://api.deepseek.com/v1");
+                        setOpenaiModel("deepseek-chat");
+                      }}
+                    >
+                      填入 DeepSeek
+                    </button>
+                    <button
+                      className="cans-icon-btn"
+                      style={{ fontSize: 11, padding: "3px 8px" }}
+                      onClick={() => {
+                        setOpenaiUrl("https://openrouter.ai/api/v1");
+                        setOpenaiModel("openai/gpt-4o-mini");
+                      }}
+                    >
+                      填入 OpenRouter
+                    </button>
+                  </div>
                   <input
                     className="cans-input"
                     placeholder="Base URL (e.g. https://api.openai.com/v1)"
@@ -371,7 +452,7 @@ export function SettingsModal({
                   />
                   <input
                     className="cans-input"
-                    placeholder="Model ID (e.g. gpt-4o-mini)"
+                    placeholder="Model ID (e.g. gpt-4o-mini / deepseek-chat)"
                     value={openaiModel}
                     onChange={(e) => setOpenaiModel(e.target.value)}
                   />
@@ -381,34 +462,65 @@ export function SettingsModal({
                     placeholder={
                       settings?.openai_has_key
                         ? "已保存在系统凭据库（留空保持不变，输入新值则覆盖）"
-                        : "输入 API Key（仅存入操作系统凭据库）"
+                        : "输入 API Key（sk-...，仅存入操作系统凭据库）"
                     }
                     value={openaiKey}
                     onChange={(e) => setOpenaiKey(e.target.value)}
                   />
-                  <button
-                    className="cans-btn cans-btn-soft"
-                    style={{ alignSelf: "flex-start" }}
-                    onClick={async () => {
-                      const st = await saveCloudProvider({
-                        providerId: "openai",
-                        baseUrl: openaiUrl,
-                        modelId: openaiModel,
-                        apiKey: openaiKey || undefined,
-                      });
-                      setOpenaiKey("");
-                      setCloudFeedback(
-                        `OpenAI 测试：${st.reachable ? "连接成功" : st.detail || "不可达"}`,
-                      );
-                      await onRefresh();
-                    }}
-                  >
-                    保存并测试连接
-                  </button>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      className="cans-btn cans-btn-soft"
+                      onClick={async () => {
+                        try {
+                          const st = await saveCloudProvider({
+                            providerId: "openai",
+                            baseUrl: openaiUrl,
+                            modelId: openaiModel,
+                            apiKey: openaiKey || undefined,
+                          });
+                          setOpenaiKey("");
+                          setCloudFeedback(
+                            `OpenAI Compatible 测试：${st.reachable ? "连接成功（可点击右侧切换使用）" : st.detail || "连接失败，请检查 Base URL 与 API Key"}`,
+                          );
+                          await onRefresh();
+                        } catch (e) {
+                          setCloudFeedback(`OpenAI Compatible 保存/测试失败：${String(e)}`);
+                        }
+                      }}
+                    >
+                      保存并测试连接
+                    </button>
+                    <button
+                      className="cans-btn cans-btn-primary"
+                      onClick={async () => {
+                        await saveGeneralSettings({
+                          defaultProvider: "openai",
+                          defaultModel: openaiModel,
+                          defaultMode,
+                          ollamaUrl,
+                          historyEnabled,
+                        });
+                        setCloudFeedback(`已切换当前引擎为 OpenAI Compatible (${openaiModel})`);
+                        await onRefresh();
+                      }}
+                    >
+                      设为当前引擎
+                    </button>
+                  </div>
                 </div>
 
                 <div className="cans-card">
-                  <strong style={{ fontSize: 13 }}>Anthropic Messages API</strong>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <strong style={{ fontSize: 13 }}>Anthropic Messages API</strong>
+                    <span className="cans-pill">
+                      <span className={`cans-dot ${settings?.anthropic_has_key ? "" : "offline"}`} />
+                      {settings?.default_provider === "anthropic"
+                        ? "当前使用中"
+                        : settings?.anthropic_has_key
+                          ? "已保存 Key"
+                          : "未配置 Key"}
+                    </span>
+                  </div>
                   <input
                     className="cans-input"
                     placeholder="Model ID (e.g. claude-sonnet-4-20250514)"
@@ -421,64 +533,209 @@ export function SettingsModal({
                     placeholder={
                       settings?.anthropic_has_key
                         ? "已保存在系统凭据库（留空保持不变）"
-                        : "输入 Anthropic API Key"
+                        : "输入 Anthropic API Key（sk-ant-...）"
                     }
                     value={anthropicKey}
                     onChange={(e) => setAnthropicKey(e.target.value)}
                   />
-                  <button
-                    className="cans-btn cans-btn-soft"
-                    style={{ alignSelf: "flex-start" }}
-                    onClick={async () => {
-                      const st = await saveCloudProvider({
-                        providerId: "anthropic",
-                        modelId: anthropicModel,
-                        apiKey: anthropicKey || undefined,
-                      });
-                      setAnthropicKey("");
-                      setCloudFeedback(
-                        `Anthropic 测试：${st.reachable ? "连接成功" : st.detail || "不可达"}`,
-                      );
-                      await onRefresh();
-                    }}
-                  >
-                    保存并测试连接
-                  </button>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      className="cans-btn cans-btn-soft"
+                      onClick={async () => {
+                        try {
+                          const st = await saveCloudProvider({
+                            providerId: "anthropic",
+                            modelId: anthropicModel,
+                            apiKey: anthropicKey || undefined,
+                          });
+                          setAnthropicKey("");
+                          setCloudFeedback(
+                            `Anthropic 测试：${st.reachable ? "连接成功（可点击右侧切换使用）" : st.detail || "连接失败，请检查 API Key"}`,
+                          );
+                          await onRefresh();
+                        } catch (e) {
+                          setCloudFeedback(`Anthropic 保存/测试失败：${String(e)}`);
+                        }
+                      }}
+                    >
+                      保存并测试连接
+                    </button>
+                    <button
+                      className="cans-btn cans-btn-primary"
+                      onClick={async () => {
+                        await saveGeneralSettings({
+                          defaultProvider: "anthropic",
+                          defaultModel: anthropicModel,
+                          defaultMode,
+                          ollamaUrl,
+                          historyEnabled,
+                        });
+                        setCloudFeedback(`已切换当前引擎为 Anthropic (${anthropicModel})`);
+                        await onRefresh();
+                      }}
+                    >
+                      设为当前引擎
+                    </button>
+                  </div>
                 </div>
-
-                {cloudFeedback && <div style={{ fontSize: 13 }}>{cloudFeedback}</div>}
               </>
             )}
 
             {tab === "shortcuts" && (
               <div className="cans-card">
-                <strong style={{ fontSize: 13 }}>Quick Translate 全局快捷键</strong>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <strong style={{ fontSize: 13 }}>Quick Translate 全局划词快捷键</strong>
+                  <span className="cans-pill">
+                    <span className={`cans-dot ${settings?.shortcut_registered ? "" : "offline"}`} />
+                    {settings?.shortcut_registered ? `已生效 (${settings.shortcut})` : "未生效 / 冲突"}
+                  </span>
+                </div>
                 <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
-                  在其他应用中选中文字（或复制文本）后按下快捷键，唤起轻量悬浮翻译窗。冲突时不会强制覆盖其他应用。
+                  在其他应用中选中文字（或复制文本）后按下快捷键，唤起置顶悬浮翻译窗。注意：部分浏览器会拦截 <code>Ctrl+Shift+T</code>（恢复标签页），推荐改用 <code>Ctrl+Alt+T</code> 或 <code>Alt+Q</code>。
+                </div>
+                {settings?.shortcut_error && (
+                  <div className="cans-status-banner" style={{ fontSize: 12 }}>
+                    <span>注册失败：{settings.shortcut_error}</span>
+                  </div>
+                )}
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {["Ctrl+Alt+T", "Alt+Q", "Ctrl+Shift+T"].map((preset) => (
+                    <button
+                      key={preset}
+                      className="cans-icon-btn"
+                      style={{ fontSize: 11, padding: "4px 8px" }}
+                      onClick={() => setShortcut(preset)}
+                    >
+                      {preset === "Ctrl+Alt+T" ? `${preset} (推荐)` : preset}
+                    </button>
+                  ))}
                 </div>
                 <input
                   className="cans-input"
                   value={shortcut}
                   onChange={(e) => setShortcut(e.target.value)}
-                  placeholder="例如 Ctrl+Shift+T 或 Alt+Space"
+                  placeholder="例如 Ctrl+Alt+T 或 Alt+Q"
                 />
-                <button
-                  className="cans-btn cans-btn-primary"
-                  style={{ alignSelf: "flex-start" }}
-                  onClick={async () => {
-                    try {
-                      await updateGlobalShortcut(shortcut);
-                      setShortcutMsg(`已注册快捷键：${shortcut}`);
-                      await onRefresh();
-                    } catch (e) {
-                      setShortcutMsg(`快捷键注册失败（可能与其他应用冲突）：${String(e)}`);
-                    }
-                  }}
-                >
-                  应用快捷键
-                </button>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    className="cans-btn cans-btn-primary"
+                    onClick={async () => {
+                      try {
+                        await updateGlobalShortcut(shortcut);
+                        setShortcutMsg(`已成功注册全局快捷键：${shortcut}`);
+                        await onRefresh();
+                      } catch (e) {
+                        setShortcutMsg(`快捷键注册失败（可能与其他应用冲突）：${String(e)}`);
+                        await onRefresh();
+                      }
+                    }}
+                  >
+                    应用快捷键
+                  </button>
+                  <button
+                    className="cans-btn cans-btn-soft"
+                    onClick={() => void triggerQuickTranslate("CAN Translate Quick Window Test")}
+                  >
+                    立即唤起悬浮窗测试
+                  </button>
+                </div>
                 {shortcutMsg && <div style={{ fontSize: 12 }}>{shortcutMsg}</div>}
               </div>
+            )}
+
+            {tab === "integrations" && (
+              <>
+                <div className="cans-card">
+                  <strong style={{ fontSize: 13 }}>CLI 与 CAN PDF 联动（命令行管道）</strong>
+                  <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                    CLI 可执行文件路径：<code>{settings?.cli_path || "cantranslate.exe"}</code>
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                    与 <strong>CAN PDF</strong>（<code>canpdf.exe</code>）共享相同 <code>--json</code> 信封规范，支持直接把 PDF 文本或 OCR 结果通过管道送进本地模型翻译：
+                  </div>
+                  <pre
+                    style={{
+                      margin: 0,
+                      padding: 10,
+                      borderRadius: 10,
+                      background: "var(--p-cans-bg)",
+                      fontSize: 11,
+                      overflowX: "auto",
+                    }}
+                  >{`canpdf text paper.pdf --pages 1-2 | "${settings?.cli_path || "cantranslate.exe"}" translate --to zh-CN --mode academic`}</pre>
+                  <button
+                    className="cans-btn cans-btn-soft"
+                    style={{ alignSelf: "flex-start", fontSize: 12, padding: "5px 10px" }}
+                    onClick={async () => {
+                      const cmd = `canpdf text paper.pdf --pages 1-2 | "${settings?.cli_path || "cantranslate.exe"}" translate --to zh-CN --mode academic`;
+                      await navigator.clipboard.writeText(cmd);
+                      setCopiedSnippet("cli");
+                      setTimeout(() => setCopiedSnippet(null), 1500);
+                    }}
+                  >
+                    {copiedSnippet === "cli" ? "已复制 CLI 联动命令" : "复制 CLI 联动命令"}
+                  </button>
+                </div>
+
+                <div className="cans-card">
+                  <strong style={{ fontSize: 13 }}>MCP 联动配置（Antigravity / Claude / Cursor / Codex）</strong>
+                  <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                    在 AI 客户端的 MCP 配置中同时挂载 <code>canpdf</code> 与 <code>cantranslate</code>，Agent 即可自动串联「提取/OCR PDF → 本地 LiteRT-LM 翻译」：
+                  </div>
+                  <pre
+                    style={{
+                      margin: 0,
+                      padding: 10,
+                      borderRadius: 10,
+                      background: "var(--p-cans-bg)",
+                      fontSize: 11,
+                      overflowX: "auto",
+                    }}
+                  >{JSON.stringify(
+                    {
+                      mcpServers: {
+                        cantranslate: {
+                          command: settings?.cli_path || "cantranslate.exe",
+                          args: ["mcp"],
+                        },
+                        canpdf: {
+                          command: "E:\\AI CODING\\CAN PDF\\src-tauri\\target\\release\\canpdf.exe",
+                          args: ["mcp"],
+                        },
+                      },
+                    },
+                    null,
+                    2,
+                  )}</pre>
+                  <button
+                    className="cans-btn cans-btn-soft"
+                    style={{ alignSelf: "flex-start", fontSize: 12, padding: "5px 10px" }}
+                    onClick={async () => {
+                      const json = JSON.stringify(
+                        {
+                          mcpServers: {
+                            cantranslate: {
+                              command: settings?.cli_path || "cantranslate.exe",
+                              args: ["mcp"],
+                            },
+                            canpdf: {
+                              command: "E:\\AI CODING\\CAN PDF\\src-tauri\\target\\release\\canpdf.exe",
+                              args: ["mcp"],
+                            },
+                          },
+                        },
+                        null,
+                        2,
+                      );
+                      await navigator.clipboard.writeText(json);
+                      setCopiedSnippet("mcp");
+                      setTimeout(() => setCopiedSnippet(null), 1500);
+                    }}
+                  >
+                    {copiedSnippet === "mcp" ? "已复制 MCP 配置 JSON" : "复制 MCP 配置 JSON"}
+                  </button>
+                </div>
+              </>
             )}
 
             {tab === "privacy" && (

@@ -8,19 +8,22 @@ import {
   getDeviceAndProviders,
   getSettingsSnapshot,
   LANGUAGES,
+  listModels,
   MODES,
   saveGeneralSettings,
   startTranslation,
+  triggerQuickTranslate,
 } from "../tauri";
 import type {
   AppSettingsSnapshot,
   ConnectionStatus,
   DeviceCapabilities,
   HistoryRecord,
+  ModelInfo,
   TranslationMode,
 } from "../types";
 import { HistoryDrawer } from "./HistoryDrawer";
-import { SettingsModal } from "./SettingsModal";
+import { SettingsModal, type SettingsTabId } from "./SettingsModal";
 
 export function MainWindow() {
   const [sourceLang, setSourceLang] = useState("auto");
@@ -42,21 +45,33 @@ export function MainWindow() {
   const [device, setDevice] = useState<DeviceCapabilities | null>(null);
   const [providers, setProviders] = useState<ConnectionStatus[]>([]);
   const [settings, setSettings] = useState<AppSettingsSnapshot | null>(null);
+  const [litertModels, setLitertModels] = useState<ModelInfo[]>([]);
+  const [ollamaModels, setOllamaModels] = useState<ModelInfo[]>([]);
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("general");
 
   const activeReqRef = useRef<string | null>(null);
 
+  const openSettingsTab = (tab: SettingsTabId) => {
+    setSettingsInitialTab(tab);
+    setSettingsOpen(true);
+  };
+
   const refreshState = useCallback(async () => {
     try {
-      const [info, snap] = await Promise.all([
+      const [info, snap, lrt, oll] = await Promise.all([
         getDeviceAndProviders(),
         getSettingsSnapshot(),
+        listModels("litert").catch(() => []),
+        listModels("ollama").catch(() => []),
       ]);
       setDevice(info.device);
       setProviders(info.providers);
       setSettings(snap);
+      setLitertModels(lrt);
+      setOllamaModels(oll);
       setProviderId(snap.default_provider);
       setModelId(snap.default_model);
       setMode(snap.default_mode);
@@ -138,16 +153,87 @@ export function MainWindow() {
 
   const activeProviderStatus = providers.find((p) => p.provider_id === providerId);
   const isOnline = activeProviderStatus?.reachable ?? true;
+  const activeModeInfo = MODES.find((m) => m.id === mode) ?? MODES[0];
+
+  const persistSelection = async (
+    nextProvider: string,
+    nextModel: string,
+    nextMode: TranslationMode,
+  ) => {
+    setProviderId(nextProvider);
+    setModelId(nextModel);
+    setMode(nextMode);
+    if (settings) {
+      await saveGeneralSettings({
+        defaultProvider: nextProvider,
+        defaultModel: nextModel,
+        defaultMode: nextMode,
+        ollamaUrl: settings.ollama_url,
+        historyEnabled: settings.history_enabled,
+      });
+      await refreshState();
+    }
+  };
+
+  const engineOptions: { value: string; label: string }[] = [];
+  const seen = new Set<string>();
+  const addOpt = (prov: string, model: string, label: string) => {
+    const key = `${prov}::${model}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      engineOptions.push({ value: key, label });
+    }
+  };
+  for (const m of litertModels) {
+    addOpt("litert", m.id, `LiteRT · ${m.id}`);
+  }
+  if (litertModels.length === 0) {
+    addOpt("litert", "gemma-4-E2B-it.litertlm", "LiteRT · Gemma 4 E2B (内置)");
+  }
+  for (const m of ollamaModels) {
+    addOpt("ollama", m.id, `Ollama · ${m.id}`);
+  }
+  if (settings) {
+    addOpt(
+      "openai",
+      settings.openai_model,
+      `API (OpenAI兼容) · ${settings.openai_model}${settings.openai_has_key ? "" : " [未配Key]"}`,
+    );
+    addOpt(
+      "anthropic",
+      settings.anthropic_model,
+      `API (Anthropic) · ${settings.anthropic_model}${settings.anthropic_has_key ? "" : " [未配Key]"}`,
+    );
+  }
+  addOpt(providerId, modelId, `${providerId} · ${modelId}`);
 
   return (
     <div className="cans-shell">
       <header className="cans-titlebar">
         <span className="cans-wordmark">CAN TRANSLATE</span>
         <div className="cans-header-actions">
+          <button
+            className="cans-icon-btn"
+            title={
+              settings?.shortcut_registered
+                ? `全局划词浮窗已启用 (${settings.shortcut})，点击立即测试唤起`
+                : `全局快捷键未生效${settings?.shortcut_error ? `：${settings.shortcut_error}` : ""}，点击仍可手动唤起浮窗`
+            }
+            onClick={() => void triggerQuickTranslate(sourceText.trim() || undefined)}
+          >
+            <span
+              className={`cans-dot ${settings?.shortcut_registered ? "" : "offline"}`}
+              style={{ display: "inline-block", marginRight: 6 }}
+            />
+            悬浮窗{settings ? ` (${settings.shortcut})` : ""}
+          </button>
           <button className="cans-icon-btn" onClick={() => setHistoryOpen(true)}>
             历史记录
           </button>
-          <button className="cans-icon-btn" onClick={() => setSettingsOpen(true)}>
+          <button className="cans-icon-btn" onClick={() => openSettingsTab("providers")}>
+            API / CLI
+          </button>
+          <button className="cans-icon-btn" onClick={() => openSettingsTab("general")}>
             设置
           </button>
           <div className="cans-window-controls">
@@ -286,49 +372,59 @@ export function MainWindow() {
 
         <footer className="cans-bottom-bar">
           <div className="cans-controls-left">
-            <select
-              className="cans-select"
-              value={mode}
-              onChange={(e) => setMode(e.target.value as TranslationMode)}
+            <label
+              style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--p-cans-muted)" }}
+              title={activeModeInfo.desc}
             >
-              {MODES.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
+              <span>风格</span>
+              <select
+                className="cans-select"
+                style={{ padding: "5px 10px", fontSize: 12 }}
+                value={mode}
+                title={activeModeInfo.desc}
+                onChange={(e) => {
+                  void persistSelection(providerId, modelId, e.target.value as TranslationMode);
+                }}
+              >
+                {MODES.map((m) => (
+                  <option key={m.id} value={m.id} title={m.desc}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-            <span className="cans-pill" onClick={() => setSettingsOpen(true)} style={{ cursor: "pointer" }}>
+            <span
+              className="cans-pill"
+              title="当前生效引擎与模型（与设置实时同步）；点击进入配置"
+              onClick={() =>
+                openSettingsTab(
+                  providerId === "openai" || providerId === "anthropic" ? "providers" : "models",
+                )
+              }
+              style={{ cursor: "pointer" }}
+            >
               <span className={`cans-dot ${isOnline ? "" : "offline"}`} />
-              {providerId}: {modelId}
+              {isOnline ? "就绪" : "未就绪"}
             </span>
 
             <select
               className="cans-select"
-              style={{ padding: "5px 10px", fontSize: 12 }}
-              value={modelId}
-              onChange={async (e) => {
-                const next = e.target.value;
-                const nextProv = next.endsWith(".litertlm") ? "litert" : providerId;
-                setProviderId(nextProv);
-                setModelId(next);
-                if (settings) {
-                  await saveGeneralSettings({
-                    defaultProvider: nextProv,
-                    defaultModel: next,
-                    defaultMode: mode,
-                    ollamaUrl: settings.ollama_url,
-                    historyEnabled: settings.history_enabled,
-                  });
+              style={{ padding: "5px 10px", fontSize: 12, maxWidth: 280 }}
+              value={`${providerId}::${modelId}`}
+              title="切换当前使用的本地模型或云端 API（自动同步到全局设置与悬浮窗）"
+              onChange={(e) => {
+                const [nextProv, nextModel] = e.target.value.split("::");
+                if (nextProv && nextModel) {
+                  void persistSelection(nextProv, nextModel, mode);
                 }
               }}
             >
-              <option value="gemma-4-E2B-it.litertlm">Gemma 4 E2B (内置推荐)</option>
-              <option value="gemma-4-E4B-it.litertlm">Gemma 4 E4B (高质学术)</option>
-              {modelId !== "gemma-4-E2B-it.litertlm" &&
-                modelId !== "gemma-4-E4B-it.litertlm" && (
-                  <option value={modelId}>{modelId}</option>
-                )}
+              {engineOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -361,6 +457,7 @@ export function MainWindow() {
 
       <SettingsModal
         open={settingsOpen}
+        initialTab={settingsInitialTab}
         onClose={() => setSettingsOpen(false)}
         device={device}
         providers={providers}

@@ -26,7 +26,7 @@ use uuid::Uuid;
 #[cfg(target_os = "macos")]
 const DEFAULT_SHORTCUT: &str = "Command+Shift+T";
 #[cfg(not(target_os = "macos"))]
-const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+T";
+const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+T";
 
 const DEFAULT_MODEL_ID: &str = "gemma-4-E2B-it.litertlm";
 
@@ -61,6 +61,9 @@ pub struct AppSettingsSnapshot {
     pub default_model: String,
     pub default_mode: String,
     pub shortcut: String,
+    pub shortcut_registered: bool,
+    pub shortcut_error: Option<String>,
+    pub cli_path: String,
     pub history_enabled: bool,
     pub ollama_url: String,
     pub openai_base_url: String,
@@ -90,6 +93,7 @@ struct AppState {
     registry: RwLock<Arc<ProviderRegistry>>,
     active_translations: Arc<Mutex<HashMap<String, Arc<DefaultTranslationService>>>>,
     active_downloads: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    shortcut_status: Mutex<(bool, Option<String>)>,
 }
 
 impl AppState {
@@ -122,6 +126,7 @@ impl AppState {
             registry: RwLock::new(Arc::new(ProviderRegistry::new())),
             active_translations: Arc::new(Mutex::new(HashMap::new())),
             active_downloads: Arc::new(Mutex::new(HashMap::new())),
+            shortcut_status: Mutex::new((false, None)),
         };
         state.rebuild_registry();
         Ok(state)
@@ -529,6 +534,17 @@ fn get_settings_snapshot(state: State<'_, AppState>) -> Result<AppSettingsSnapsh
             .storage
             .get_setting("shortcuts.quick_translate")?
             .unwrap_or_else(|| DEFAULT_SHORTCUT.to_string()),
+        shortcut_registered: state
+            .shortcut_status
+            .lock()
+            .map(|g| g.0)
+            .unwrap_or(false),
+        shortcut_error: state
+            .shortcut_status
+            .lock()
+            .ok()
+            .and_then(|g| g.1.clone()),
+        cli_path: resolve_cli_path(),
         history_enabled: state.storage.is_history_enabled(),
         ollama_url: state
             .storage
@@ -628,12 +644,38 @@ fn update_global_shortcut(
     state: State<'_, AppState>,
     shortcut: String,
 ) -> Result<(), String> {
+    let normalized = shortcut.trim().to_string();
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
-    register_quick_shortcut(&app, &shortcut)?;
-    state
-        .storage
-        .set_setting("shortcuts.quick_translate", &shortcut)?;
+    match register_quick_shortcut(&app, &normalized) {
+        Ok(()) => {
+            if let Ok(mut guard) = state.shortcut_status.lock() {
+                *guard = (true, None);
+            }
+            state
+                .storage
+                .set_setting("shortcuts.quick_translate", &normalized)?;
+            Ok(())
+        }
+        Err(err) => {
+            if let Ok(mut guard) = state.shortcut_status.lock() {
+                *guard = (false, Some(err.clone()));
+            }
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+fn trigger_quick_translate(app: tauri::AppHandle, text: Option<String>) -> Result<(), String> {
+    let captured = match text {
+        Some(t) if !t.trim().is_empty() => quick_capture::CapturedText {
+            text: t,
+            capture_mode: quick_capture::CaptureMode::Manual,
+        },
+        _ => quick_capture::capture_selection_or_clipboard(),
+    };
+    show_quick_window(&app, captured);
     Ok(())
 }
 
@@ -652,6 +694,41 @@ fn clear_all_history(state: State<'_, AppState>) -> Result<(), String> {
     state.storage.clear_history()
 }
 
+fn resolve_cli_path() -> String {
+    let bin_name = if cfg!(windows) {
+        "cantranslate.exe"
+    } else {
+        "cantranslate"
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(bin_name);
+            if sibling.exists() {
+                return sibling.display().to_string();
+            }
+        }
+    }
+    let workspace_release = PathBuf::from(r"d:\AI CODING\CAN-TRANSLATION\target\release").join(bin_name);
+    if workspace_release.exists() {
+        return workspace_release.display().to_string();
+    }
+    bin_name.to_string()
+}
+
+fn show_quick_window(app: &tauri::AppHandle, captured: quick_capture::CapturedText) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = handle.get_webview_window("quick") {
+            let _ = win.unminimize();
+            let _ = win.center();
+            let _ = win.set_always_on_top(true);
+            let _ = win.show();
+            let _ = win.set_focus();
+            let _ = win.emit("quick-translate:open", captured);
+        }
+    });
+}
+
 fn register_quick_shortcut(app: &tauri::AppHandle, shortcut: &str) -> Result<(), String> {
     let app_handle = app.clone();
     app.global_shortcut()
@@ -661,12 +738,10 @@ fn register_quick_shortcut(app: &tauri::AppHandle, shortcut: &str) -> Result<(),
             }
             let handle = app_handle.clone();
             std::thread::spawn(move || {
+                // Allow a brief moment for modifier keys from the hotkey press to settle.
+                std::thread::sleep(std::time::Duration::from_millis(80));
                 let captured = quick_capture::capture_selection_or_clipboard();
-                if let Some(win) = handle.get_webview_window("quick") {
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                    let _ = win.emit("quick-translate:open", captured);
-                }
+                show_quick_window(&handle, captured);
             });
         })
         .map_err(|e| format!("快捷键 {shortcut} 注册失败：{e}"))
@@ -691,8 +766,19 @@ pub fn run() {
                 .flatten()
                 .unwrap_or_else(|| DEFAULT_SHORTCUT.to_string());
 
+            match register_quick_shortcut(app.handle(), &shortcut) {
+                Ok(()) => {
+                    if let Ok(mut guard) = state.shortcut_status.lock() {
+                        *guard = (true, None);
+                    }
+                }
+                Err(err) => {
+                    if let Ok(mut guard) = state.shortcut_status.lock() {
+                        *guard = (false, Some(err));
+                    }
+                }
+            }
             app.manage(state);
-            let _ = register_quick_shortcut(app.handle(), &shortcut);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -715,6 +801,7 @@ pub fn run() {
             save_general_settings,
             save_cloud_provider,
             update_global_shortcut,
+            trigger_quick_translate,
             list_history,
             delete_history_item,
             clear_all_history,

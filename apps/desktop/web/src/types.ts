@@ -114,6 +114,9 @@ export interface AppSettingsSnapshot {
   default_model: string;
   default_mode: TranslationMode;
   shortcut: string;
+  shortcut_registered: boolean;
+  shortcut_error?: string | null;
+  cli_path: string;
   history_enabled: boolean;
   ollama_url: string;
   openai_base_url: string;

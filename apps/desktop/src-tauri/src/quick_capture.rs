@@ -27,7 +27,7 @@ mod imp {
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
-        VK_C, VK_CONTROL, VK_SHIFT, VK_V,
+        VK_C, VK_CONTROL, VK_MENU, VK_SHIFT, VK_V,
     };
 
     const CF_UNICODETEXT_FMT: u32 = 13;
@@ -99,9 +99,11 @@ mod imp {
     }
 
     fn send_ctrl_combo(key: VIRTUAL_KEY) {
-        // Release Shift in case user triggered Ctrl+Shift+T so target app receives clean Ctrl+C/V.
+        // Release Shift and Alt in case the global shortcut included them,
+        // so the target app receives a clean Ctrl+C / Ctrl+V.
         let inputs = [
             key_input(VK_SHIFT, true),
+            key_input(VK_MENU, true),
             key_input(VK_CONTROL, false),
             key_input(key, false),
             key_input(key, true),

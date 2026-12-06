@@ -13,7 +13,7 @@ use can_translate_providers::{
 };
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -88,8 +88,8 @@ enum Commands {
         #[arg(long)]
         context: Option<String>,
 
-        /// Text to translate
-        text: String,
+        /// Text to translate (omit or pass "-" to read from stdin, e.g. piped from `canpdf text`)
+        text: Option<String>,
     },
 
     /// Start an MCP (Model Context Protocol) JSON-RPC 2.0 server over stdio
@@ -534,18 +534,33 @@ async fn main() -> ExitCode {
             context,
             text,
         } => {
-            let res = run_translate(
-                &service,
-                cli.provider.clone(),
-                model,
-                from,
-                to,
-                mode,
-                context,
-                text,
-                !json,
-            )
-            .await;
+            let resolved_text = match text {
+                Some(t) if t != "-" => Ok(t),
+                _ => {
+                    let mut buf = String::new();
+                    io::stdin()
+                        .read_to_string(&mut buf)
+                        .map_err(|e| format!("读取标准输入失败：{e}"))
+                        .map(|_| buf)
+                }
+            };
+            let res = match resolved_text {
+                Ok(t) => {
+                    run_translate(
+                        &service,
+                        cli.provider.clone(),
+                        model,
+                        from,
+                        to,
+                        mode,
+                        context,
+                        t,
+                        !json,
+                    )
+                    .await
+                }
+                Err(e) => Err(e),
+            };
             emit_result(json, "translate", res, |result| {
                 let detected = result
                     .detected_language
