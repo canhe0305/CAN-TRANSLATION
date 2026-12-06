@@ -175,6 +175,7 @@ export interface CloudProviderProfile {
   model: string;
   suggested_models: string[];
   has_key: boolean;
+  verified: boolean;
   is_active: boolean;
 }
 
@@ -188,18 +189,18 @@ export function listCloudProviderProfiles(): Promise<CloudProviderProfile[]> {
   return invoke("list_cloud_provider_profiles");
 }
 
-export function saveCloudProviderProfile(params: {
+export function verifyAndSaveCloudProvider(params: {
   providerId: string;
   baseUrl: string;
   modelId: string;
   apiKey?: string;
   activate: boolean;
-}): Promise<void> {
-  return invoke("save_cloud_provider_profile", params);
+}): Promise<CloudTestResult> {
+  return invoke("verify_and_save_cloud_provider", params);
 }
 
-export function testCloudProviderProfile(providerId: string): Promise<CloudTestResult> {
-  return invoke("test_cloud_provider_profile", { providerId });
+export function deleteCloudProviderProfile(providerId: string): Promise<void> {
+  return invoke("delete_cloud_provider_profile", { providerId });
 }
 
 export function saveCloudProvider(params: {

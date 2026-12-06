@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   cancelModelDownload,
   clearAllHistory,
+  deleteCloudProviderProfile,
   deleteHistoryItem,
   deleteModel,
   listCloudProviderProfiles,
@@ -9,12 +10,11 @@ import {
   listModels,
   listRecommendedModels,
   MODES,
-  saveCloudProviderProfile,
   saveGeneralSettings,
   startModelDownload,
-  testCloudProviderProfile,
   triggerQuickTranslate,
   updateGlobalShortcut,
+  verifyAndSaveCloudProvider,
   type CloudProviderProfile,
 } from "../tauri";
 import type {
@@ -454,241 +454,294 @@ export function SettingsModal({
             {tab === "providers" && (() => {
               const activeProfile =
                 cloudProfiles.find((p) => p.id === selectedCloudId) || cloudProfiles[0];
+              const verifiedList = cloudProfiles.filter((p) => p.verified && p.has_key);
+              const currentCloud = cloudProfiles.find((p) => p.is_active);
+              const isCustomModel =
+                activeProfile &&
+                activeProfile.suggested_models.length > 0 &&
+                !activeProfile.suggested_models.includes(editModel);
+
               return (
-                <div style={{ display: "flex", gap: 12, minHeight: 360 }}>
-                  {/* Left Cherry Studio / CC-Switch style provider list */}
-                  <div
-                    style={{
-                      width: 152,
-                      flexShrink: 0,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 4,
-                      borderRight: "1px solid var(--p-cans-border)",
-                      paddingRight: 10,
-                    }}
-                  >
-                    {cloudProfiles.map((p) => {
-                      const selected = p.id === selectedCloudId;
-                      return (
-                        <button
-                          key={p.id}
-                          onClick={() => selectCloudProfile(p)}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 6,
-                            padding: "8px 10px",
-                            borderRadius: 8,
-                            border: "none",
-                            cursor: "pointer",
-                            textAlign: "left",
-                            fontSize: 12,
-                            fontWeight: selected ? 600 : 400,
-                            background: selected ? "var(--p-cans-soft)" : "transparent",
-                            color: "var(--p-cans-ink)",
-                          }}
-                        >
-                          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                            <span className={`cans-dot ${p.has_key ? "" : "offline"}`} />
-                            {p.name}
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  {/* Top status summary: what API is active & what APIs are verified */}
+                  <div className="cans-card" style={{ gap: 6 }}>
+                    <div style={{ fontSize: 12 }}>
+                      <strong>当前正在使用：</strong>
+                      {currentCloud
+                        ? `${currentCloud.name} (${currentCloud.model})`
+                        : `本地引擎 (${settings?.default_provider || "litert"} · ${settings?.default_model || ""})，未使用云端 API`}
+                    </div>
+                    <div style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <strong>已验证可用的云端 API：</strong>
+                      {verifiedList.length === 0 ? (
+                        <span style={{ color: "var(--p-cans-muted)" }}>
+                          无（尚未添加通过连通验证的云端 API）
+                        </span>
+                      ) : (
+                        verifiedList.map((v) => (
+                          <span key={v.id} className="cans-pill">
+                            <span className="cans-dot" />
+                            {v.name} · {v.model}
                           </span>
-                          {p.is_active && (
-                            <span
-                              style={{
-                                fontSize: 10,
-                                padding: "1px 5px",
-                                borderRadius: 4,
-                                background: "#15803d",
-                                color: "#fff",
-                              }}
-                            >
-                              使用中
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Right detail editor */}
-                  {activeProfile && (
-                    <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
-                      <div className="cans-card">
-                        <div
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                          }}
-                        >
-                          <strong style={{ fontSize: 14 }}>{activeProfile.name}</strong>
-                          <span className="cans-pill">
-                            <span className={`cans-dot ${activeProfile.has_key ? "" : "offline"}`} />
-                            {activeProfile.is_active
-                              ? "当前生效"
-                              : activeProfile.has_key
-                                ? "已保存 Key"
-                                : "未配置 Key"}
-                          </span>
-                        </div>
-
-                        <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
-                          API Key（独立保存在系统凭据库，各供应商互不覆盖）
-                        </label>
-                        <div style={{ display: "flex", gap: 6 }}>
-                          <input
-                            className="cans-input"
-                            style={{ flex: 1 }}
-                            type={showKey ? "text" : "password"}
-                            placeholder={
-                              activeProfile.has_key
-                                ? "已保存在系统凭据库（留空保持不变，输入新值则更新）"
-                                : `输入 ${activeProfile.name} API Key`
-                            }
-                            value={editKey}
-                            onChange={(e) => setEditKey(e.target.value)}
-                          />
-                          <button
-                            className="cans-icon-btn"
-                            onClick={() => setShowKey((s) => !s)}
-                            title="显示/隐藏 Key"
-                          >
-                            {showKey ? "隐藏" : "显示"}
-                          </button>
-                        </div>
-
-                        <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
-                          API 地址 (Base URL)
-                        </label>
-                        <input
-                          className="cans-input"
-                          value={editBaseUrl}
-                          onChange={(e) => setEditBaseUrl(e.target.value)}
-                          placeholder="https://..."
-                        />
-
-                        <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
-                          默认模型 ID
-                        </label>
-                        <input
-                          className="cans-input"
-                          value={editModel}
-                          onChange={(e) => setEditModel(e.target.value)}
-                          placeholder="输入模型名称"
-                        />
-
-                        {activeProfile.suggested_models.length > 0 && (
-                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                            {activeProfile.suggested_models.map((m) => (
-                              <button
-                                key={m}
-                                className="cans-icon-btn"
-                                style={{
-                                  fontSize: 11,
-                                  padding: "3px 8px",
-                                  background:
-                                    editModel === m ? "var(--p-cans-soft)" : undefined,
-                                }}
-                                onClick={() => setEditModel(m)}
-                              >
-                                {m}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-
-                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
-                          <button
-                            className="cans-btn cans-btn-soft"
-                            onClick={async () => {
-                              try {
-                                await saveCloudProviderProfile({
-                                  providerId: activeProfile.id,
-                                  baseUrl: editBaseUrl,
-                                  modelId: editModel,
-                                  apiKey: editKey.trim() || undefined,
-                                  activate: false,
-                                });
-                                setEditKey("");
-                                setCloudFeedback(`已保存 ${activeProfile.name} 配置`);
-                                await reloadCloudProfiles(activeProfile.id);
-                                void onRefresh();
-                              } catch (e) {
-                                setCloudFeedback(`保存失败：${String(e)}`);
-                              }
-                            }}
-                          >
-                            保存
-                          </button>
-
-                          <button
-                            className="cans-btn cans-btn-soft"
-                            disabled={testingCloud}
-                            onClick={async () => {
-                              setTestingCloud(true);
-                              setCloudFeedback("正在检测连通性...");
-                              try {
-                                await saveCloudProviderProfile({
-                                  providerId: activeProfile.id,
-                                  baseUrl: editBaseUrl,
-                                  modelId: editModel,
-                                  apiKey: editKey.trim() || undefined,
-                                  activate: false,
-                                });
-                                setEditKey("");
-                                const res = await testCloudProviderProfile(activeProfile.id);
-                                setCloudFeedback(
-                                  res.reachable
-                                    ? `✓ 连接成功（${res.latency_ms} ms）`
-                                    : `✕ 检测失败（${res.latency_ms} ms）：${res.detail}`,
-                                );
-                                await reloadCloudProfiles(activeProfile.id);
-                              } catch (e) {
-                                setCloudFeedback(`检测异常：${String(e)}`);
-                              } finally {
-                                setTestingCloud(false);
-                              }
-                            }}
-                          >
-                            {testingCloud ? "检测中..." : "检测连通性"}
-                          </button>
-
-                          <button
-                            className="cans-btn cans-btn-primary"
-                            onClick={async () => {
-                              try {
-                                await saveCloudProviderProfile({
-                                  providerId: activeProfile.id,
-                                  baseUrl: editBaseUrl,
-                                  modelId: editModel,
-                                  apiKey: editKey.trim() || undefined,
-                                  activate: true,
-                                });
-                                setEditKey("");
-                                setCloudFeedback(
-                                  `已立即切换为 ${activeProfile.name} (${editModel})`,
-                                );
-                                await reloadCloudProfiles(activeProfile.id);
-                                void onRefresh();
-                              } catch (e) {
-                                setCloudFeedback(`切换失败：${String(e)}`);
-                              }
-                            }}
-                          >
-                            设为当前翻译引擎
-                          </button>
-                        </div>
-                      </div>
-
-                      {cloudFeedback && (
-                        <div className="cans-status-banner" style={{ fontSize: 12 }}>
-                          <span>{cloudFeedback}</span>
-                        </div>
+                        ))
                       )}
                     </div>
-                  )}
+                  </div>
+
+                  <div style={{ display: "flex", gap: 12, minHeight: 330 }}>
+                    {/* Left Cherry Studio / CC-Switch style provider list (neutral grey dot if unconfigured) */}
+                    <div
+                      style={{
+                        width: 152,
+                        flexShrink: 0,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                        borderRight: "1px solid var(--p-cans-border)",
+                        paddingRight: 10,
+                      }}
+                    >
+                      {cloudProfiles.map((p) => {
+                        const selected = p.id === selectedCloudId;
+                        return (
+                          <button
+                            key={p.id}
+                            onClick={() => selectCloudProfile(p)}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 6,
+                              padding: "8px 10px",
+                              borderRadius: 8,
+                              border: "none",
+                              cursor: "pointer",
+                              textAlign: "left",
+                              fontSize: 12,
+                              fontWeight: selected ? 600 : 400,
+                              background: selected ? "var(--p-cans-soft)" : "transparent",
+                              color: "var(--p-cans-ink)",
+                            }}
+                          >
+                            <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                              <span
+                                style={{
+                                  width: 7,
+                                  height: 7,
+                                  borderRadius: "50%",
+                                  background: p.verified ? "#15803d" : "#a1a1aa",
+                                }}
+                              />
+                              {p.name}
+                            </span>
+                            {p.is_active && (
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  padding: "1px 5px",
+                                  borderRadius: 4,
+                                  background: "#15803d",
+                                  color: "#fff",
+                                }}
+                              >
+                                使用中
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Right detail editor */}
+                    {activeProfile && (
+                      <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
+                        <div className="cans-card">
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                            }}
+                          >
+                            <strong style={{ fontSize: 14 }}>{activeProfile.name}</strong>
+                            <span className="cans-pill">
+                              <span
+                                style={{
+                                  width: 7,
+                                  height: 7,
+                                  borderRadius: "50%",
+                                  background: activeProfile.verified ? "#15803d" : "#a1a1aa",
+                                }}
+                              />
+                              {activeProfile.is_active
+                                ? "当前使用中"
+                                : activeProfile.verified
+                                  ? "已验证可用"
+                                  : "未配置"}
+                            </span>
+                          </div>
+
+                          <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                            API Key（验证连通后才会加密保存，验证失败绝不落盘）
+                          </label>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <input
+                              className="cans-input"
+                              style={{ flex: 1 }}
+                              type={showKey ? "text" : "password"}
+                              placeholder={
+                                activeProfile.verified
+                                  ? "已验证并保存在系统凭据库（留空保持不变，输入新值则重新验证）"
+                                  : `输入 ${activeProfile.name} API Key`
+                              }
+                              value={editKey}
+                              onChange={(e) => setEditKey(e.target.value)}
+                            />
+                            <button
+                              className="cans-icon-btn"
+                              onClick={() => setShowKey((s) => !s)}
+                              title="显示/隐藏 Key"
+                            >
+                              {showKey ? "隐藏" : "显示"}
+                            </button>
+                          </div>
+
+                          <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                            API 地址 (Base URL)
+                          </label>
+                          <input
+                            className="cans-input"
+                            value={editBaseUrl}
+                            onChange={(e) => setEditBaseUrl(e.target.value)}
+                            placeholder="https://..."
+                          />
+
+                          <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                            选择模型
+                          </label>
+                          {activeProfile.suggested_models.length > 0 && (
+                            <select
+                              className="cans-select"
+                              value={isCustomModel ? "__custom__" : editModel}
+                              onChange={(e) => {
+                                if (e.target.value !== "__custom__") {
+                                  setEditModel(e.target.value);
+                                }
+                              }}
+                            >
+                              {activeProfile.suggested_models.map((m) => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                              <option value="__custom__">自定义模型 ID...</option>
+                            </select>
+                          )}
+                          {(activeProfile.suggested_models.length === 0 || isCustomModel) && (
+                            <input
+                              className="cans-input"
+                              value={editModel}
+                              onChange={(e) => setEditModel(e.target.value)}
+                              placeholder="输入自定义模型 ID（如 deepseek-chat / glm-4.5）"
+                            />
+                          )}
+
+                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
+                            <button
+                              className="cans-btn cans-btn-soft"
+                              disabled={testingCloud}
+                              onClick={async () => {
+                                setTestingCloud(true);
+                                setCloudFeedback("正在验证连通性（通过后自动保存）...");
+                                try {
+                                  const res = await verifyAndSaveCloudProvider({
+                                    providerId: activeProfile.id,
+                                    baseUrl: editBaseUrl,
+                                    modelId: editModel,
+                                    apiKey: editKey.trim() || undefined,
+                                    activate: false,
+                                  });
+                                  if (res.reachable) {
+                                    setEditKey("");
+                                    setCloudFeedback(`✓ ${res.detail}`);
+                                    await reloadCloudProfiles(activeProfile.id);
+                                    void onRefresh();
+                                  } else {
+                                    setCloudFeedback(
+                                      `✕ 连接失败，未保存：${res.detail}`,
+                                    );
+                                  }
+                                } catch (e) {
+                                  setCloudFeedback(`✕ 未保存：${String(e)}`);
+                                } finally {
+                                  setTestingCloud(false);
+                                }
+                              }}
+                            >
+                              {testingCloud ? "验证中..." : "验证并保存"}
+                            </button>
+
+                            <button
+                              className="cans-btn cans-btn-primary"
+                              disabled={testingCloud}
+                              onClick={async () => {
+                                setTestingCloud(true);
+                                setCloudFeedback("正在验证连通性（通过后立即切换）...");
+                                try {
+                                  const res = await verifyAndSaveCloudProvider({
+                                    providerId: activeProfile.id,
+                                    baseUrl: editBaseUrl,
+                                    modelId: editModel,
+                                    apiKey: editKey.trim() || undefined,
+                                    activate: true,
+                                  });
+                                  if (res.reachable) {
+                                    setEditKey("");
+                                    setCloudFeedback(`✓ ${res.detail}`);
+                                    await reloadCloudProfiles(activeProfile.id);
+                                    void onRefresh();
+                                  } else {
+                                    setCloudFeedback(
+                                      `✕ 连接失败，未保存也未切换：${res.detail}`,
+                                    );
+                                  }
+                                } catch (e) {
+                                  setCloudFeedback(`✕ 切换失败：${String(e)}`);
+                                } finally {
+                                  setTestingCloud(false);
+                                }
+                              }}
+                            >
+                              {testingCloud ? "验证中..." : "验证并设为当前引擎"}
+                            </button>
+
+                            {activeProfile.has_key && (
+                              <button
+                                className="cans-btn cans-btn-danger"
+                                style={{ padding: "6px 10px", fontSize: 12 }}
+                                disabled={testingCloud}
+                                onClick={async () => {
+                                  await deleteCloudProviderProfile(activeProfile.id);
+                                  setEditKey("");
+                                  setCloudFeedback(`已移除 ${activeProfile.name} 的 API Key`);
+                                  await reloadCloudProfiles(activeProfile.id);
+                                  void onRefresh();
+                                }}
+                              >
+                                移除 Key
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {cloudFeedback && (
+                          <div className="cans-status-banner" style={{ fontSize: 12 }}>
+                            <span>{cloudFeedback}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               );
             })()}

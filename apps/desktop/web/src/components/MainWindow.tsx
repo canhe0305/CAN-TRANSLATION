@@ -232,8 +232,8 @@ export function MainWindow() {
     addOpt("ollama", m.id, `Ollama · ${m.id}`);
   }
   for (const p of cloudProfiles) {
-    if (p.has_key || p.id === providerId) {
-      addOpt(p.id, p.model, `${p.name} · ${p.model}${p.has_key ? "" : " [未配Key]"}`);
+    if (p.verified && p.has_key) {
+      addOpt(p.id, p.model, `${p.name} · ${p.model}`);
     }
   }
   addOpt(providerId, modelId, `${providerId} · ${modelId}`);

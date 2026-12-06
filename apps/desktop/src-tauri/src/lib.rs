@@ -123,6 +123,7 @@ pub struct CloudProviderProfile {
     pub model: String,
     pub suggested_models: Vec<String>,
     pub has_key: bool,
+    pub verified: bool,
     pub is_active: bool,
 }
 
@@ -602,6 +603,14 @@ fn list_cloud_provider_profiles(state: State<'_, AppState>) -> Vec<CloudProvider
                 .flatten()
                 .map(|k| !k.trim().is_empty())
                 .unwrap_or(false);
+            let verified = has_key
+                && state
+                    .storage
+                    .get_setting(&format!("cloud.{id}.verified"))
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some("true");
             CloudProviderProfile {
                 id: id.to_string(),
                 name: name.to_string(),
@@ -610,6 +619,7 @@ fn list_cloud_provider_profiles(state: State<'_, AppState>) -> Vec<CloudProvider
                 model,
                 suggested_models: suggested.iter().map(|s| s.to_string()).collect(),
                 has_key,
+                verified,
                 is_active: active_provider == id,
             }
         })
@@ -617,57 +627,131 @@ fn list_cloud_provider_profiles(state: State<'_, AppState>) -> Vec<CloudProvider
 }
 
 #[tauri::command]
-fn save_cloud_provider_profile(
+async fn verify_and_save_cloud_provider(
     state: State<'_, AppState>,
     provider_id: String,
     base_url: String,
     model_id: String,
     api_key: Option<String>,
     activate: bool,
-) -> Result<(), String> {
-    let id = provider_id.trim();
-    if let Some(key) = api_key {
-        if !key.trim().is_empty() {
-            state.creds.set_api_key(id, key.trim())?;
-        }
-    }
-    state
-        .storage
-        .set_setting(&format!("cloud.{id}.base_url"), base_url.trim())?;
-    state
-        .storage
-        .set_setting(&format!("cloud.{id}.model"), model_id.trim())?;
-    if activate {
-        state.storage.set_setting("general.default_provider", id)?;
-        state
-            .storage
-            .set_setting("general.default_model", model_id.trim())?;
-    }
-    state.rebuild_registry();
-    Ok(())
-}
-
-#[tauri::command]
-async fn test_cloud_provider_profile(
-    state: State<'_, AppState>,
-    provider_id: String,
 ) -> Result<CloudTestResult, String> {
+    let id = provider_id.trim().to_string();
+    let url = base_url.trim().to_string();
+    let model = model_id.trim().to_string();
+
+    if url.is_empty() || model.is_empty() {
+        return Err("API 地址和模型 ID 不能为空".to_string());
+    }
+
+    // Use newly entered key if provided, otherwise fall back to already-stored key.
+    let effective_key = match api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        Some(k) => k.to_string(),
+        None => state
+            .creds
+            .get_api_key(&id)
+            .ok()
+            .flatten()
+            .filter(|k| !k.trim().is_empty())
+            .ok_or_else(|| "请先输入 API Key".to_string())?,
+    };
+
+    // Build an ephemeral provider to verify connectivity BEFORE persisting anything!
+    let protocol = builtin_cloud_profiles()
+        .into_iter()
+        .find(|p| p.0 == id)
+        .map(|p| p.2)
+        .unwrap_or("openai");
+
+    let probe_provider: Box<dyn TranslationProvider> = if protocol == "anthropic" {
+        Box::new(
+            AnthropicProvider::new(AnthropicConfig {
+                base_url: url.clone(),
+                api_key: effective_key.clone(),
+                default_model: model.clone(),
+                ..AnthropicConfig::default()
+            })
+            .map_err(|e| TranslationError::from(e).message)?,
+        )
+    } else {
+        let mut cfg = OpenAiConfig::new(id.clone(), url.clone(), effective_key.clone());
+        cfg.default_model = Some(model.clone());
+        Box::new(
+            OpenAiCompatibleProvider::new(cfg).map_err(|e| TranslationError::from(e).message)?,
+        )
+    };
+
     let started = std::time::Instant::now();
-    let reg = state.current_registry();
-    let provider = reg
-        .get(&provider_id)
-        .ok_or_else(|| format!("未找到供应商：{provider_id}"))?;
-    let st = provider
+    let st = probe_provider
         .check_connection()
         .await
         .map_err(|e| TranslationError::from(e).message)?;
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    if !st.reachable {
+        // Strict Verify-Before-Save: DO NOT save or activate when connection fails!
+        return Ok(CloudTestResult {
+            reachable: false,
+            latency_ms,
+            detail: st
+                .detail
+                .unwrap_or_else(|| "连接测试失败，未保存此配置".to_string()),
+        });
+    }
+
+    // Only persist after live verification succeeds!
+    state.creds.set_api_key(&id, &effective_key)?;
+    state
+        .storage
+        .set_setting(&format!("cloud.{id}.base_url"), &url)?;
+    state
+        .storage
+        .set_setting(&format!("cloud.{id}.model"), &model)?;
+    state
+        .storage
+        .set_setting(&format!("cloud.{id}.verified"), "true")?;
+    if activate {
+        state.storage.set_setting("general.default_provider", &id)?;
+        state.storage.set_setting("general.default_model", &model)?;
+    }
+    state.rebuild_registry();
+
     Ok(CloudTestResult {
-        reachable: st.reachable,
-        latency_ms: started.elapsed().as_millis() as u64,
-        detail: st
-            .detail
-            .unwrap_or_else(|| if st.reachable { "连接成功".to_string() } else { "连接失败".to_string() }),
+        reachable: true,
+        latency_ms,
+        detail: if activate {
+            format!("验证通过并已切换使用 ({latency_ms} ms)")
+        } else {
+            format!("验证通过并已保存 ({latency_ms} ms)")
+        },
     })
+}
+
+#[tauri::command]
+fn delete_cloud_provider_profile(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<(), String> {
+    let id = provider_id.trim();
+    let _ = state.creds.delete_api_key(id);
+    let _ = state
+        .storage
+        .set_setting(&format!("cloud.{id}.verified"), "false");
+    let current = state
+        .storage
+        .get_setting("general.default_provider")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    if current == id {
+        let _ = state
+            .storage
+            .set_setting("general.default_provider", LITERT_PROVIDER_ID);
+        let _ = state
+            .storage
+            .set_setting("general.default_model", DEFAULT_MODEL_ID);
+    }
+    state.rebuild_registry();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1955,8 +2039,8 @@ pub fn run() {
             save_general_settings,
             save_cloud_provider,
             list_cloud_provider_profiles,
-            save_cloud_provider_profile,
-            test_cloud_provider_profile,
+            verify_and_save_cloud_provider,
+            delete_cloud_provider_profile,
             update_global_shortcut,
             trigger_quick_translate,
             get_warmup_status,
