@@ -128,6 +128,7 @@ struct AppState {
     live_stop: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     quick_pinned: Arc<AtomicBool>,
     last_screen: Mutex<Option<screen_ocr::RawScreenCapture>>,
+    translation_cache: Arc<Mutex<HashMap<String, can_translate_core::TranslationResult>>>,
 }
 
 impl AppState {
@@ -179,6 +180,7 @@ impl AppState {
             audio_warmed: Arc::new(AtomicBool::new(false)),
             quick_pinned: Arc::new(AtomicBool::new(false)),
             last_screen: Mutex::new(None),
+            translation_cache: Arc::new(Mutex::new(HashMap::new())),
         };
         state.rebuild_registry();
         Ok(state)
@@ -541,6 +543,29 @@ async fn translate_stream(
     request: TranslateRequestDto,
     on_event: Channel<TranslationEvent>,
 ) -> Result<String, String> {
+    let cache_key = format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        request.provider_id.as_deref().unwrap_or(""),
+        request.model_id.as_deref().unwrap_or(""),
+        request.source_language,
+        request.target_language,
+        request.mode,
+        request.context.as_deref().unwrap_or(""),
+        request.source_text
+    );
+
+    if let Ok(guard) = state.translation_cache.lock() {
+        if let Some(cached) = guard.get(&cache_key) {
+            let mut hit = cached.clone();
+            let hit_id = Uuid::new_v4().to_string();
+            hit.request_id = hit_id.clone();
+            hit.duration_ms = 0;
+            let _ = on_event.send(TranslationEvent::Started);
+            let _ = on_event.send(TranslationEvent::Completed(hit));
+            return Ok(hit_id);
+        }
+    }
+
     let mode = TranslationMode::from_name(&request.mode)
         .ok_or_else(|| format!("不支持的翻译模式：{}", request.mode))?;
 
@@ -566,11 +591,18 @@ async fn translate_stream(
     }
 
     let active_map = Arc::clone(&state.active_translations);
+    let cache_map = Arc::clone(&state.translation_cache);
     let req_id_clone = req_id.clone();
 
     tokio::spawn(async move {
         while let Some(ev) = stream.receiver.recv().await {
             if let TranslationEvent::Completed(ref res) = ev {
+                if let Ok(mut cg) = cache_map.lock() {
+                    if cg.len() >= 256 {
+                        cg.clear();
+                    }
+                    cg.insert(cache_key.clone(), res.clone());
+                }
                 let st = app.state::<AppState>();
                 let _ = st.storage.add_history(
                     &res.source_text,

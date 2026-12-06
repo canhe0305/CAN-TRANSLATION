@@ -88,6 +88,14 @@ struct LiteRtLmThinkingConfig {
     _private: [u8; 0],
 }
 #[repr(C)]
+struct LiteRtLmSessionConfig {
+    _private: [u8; 0],
+}
+#[repr(C)]
+struct LiteRtLmSamplerParams {
+    _private: [u8; 0],
+}
+#[repr(C)]
 struct LiteRtLmStreamChunk {
     _private: [u8; 0],
 }
@@ -120,6 +128,20 @@ type FnEngineDelete = unsafe extern "C" fn(*mut LiteRtLmEngine);
 
 type FnConversationConfigCreate =
     unsafe extern "C" fn(*mut *mut LiteRtLmConversationConfig) -> c_int;
+type FnSessionConfigCreate = unsafe extern "C" fn(*mut *mut LiteRtLmSessionConfig) -> c_int;
+type FnSessionConfigDelete = unsafe extern "C" fn(*mut LiteRtLmSessionConfig);
+type FnSamplerParamsCreate =
+    unsafe extern "C" fn(c_int, *mut *mut LiteRtLmSamplerParams) -> c_int;
+type FnSamplerParamsDelete = unsafe extern "C" fn(*mut LiteRtLmSamplerParams);
+type FnSessionConfigSetSamplerParams =
+    unsafe extern "C" fn(*mut LiteRtLmSessionConfig, *const LiteRtLmSamplerParams) -> c_int;
+type FnConversationConfigSetSessionConfig =
+    unsafe extern "C" fn(*mut LiteRtLmConversationConfig, *const LiteRtLmSessionConfig) -> c_int;
+type FnOptionalArgsCreate =
+    unsafe extern "C" fn(*mut *mut LiteRtLmConversationOptionalArgs) -> c_int;
+type FnOptionalArgsDelete = unsafe extern "C" fn(*mut LiteRtLmConversationOptionalArgs);
+type FnOptionalArgsSetMaxOutputTokens =
+    unsafe extern "C" fn(*mut LiteRtLmConversationOptionalArgs, c_int) -> c_int;
 type FnConversationConfigSetSystemMessage =
     unsafe extern "C" fn(*mut LiteRtLmConversationConfig, *const c_char) -> c_int;
 type FnConversationConfigSetEnableConstrainedDecoding =
@@ -173,6 +195,15 @@ struct LiteRtApi {
     engine_create: FnEngineCreate,
     engine_delete: FnEngineDelete,
     conversation_config_create: FnConversationConfigCreate,
+    session_config_create: Option<FnSessionConfigCreate>,
+    session_config_delete: Option<FnSessionConfigDelete>,
+    sampler_params_create: Option<FnSamplerParamsCreate>,
+    sampler_params_delete: Option<FnSamplerParamsDelete>,
+    session_config_set_sampler_params: Option<FnSessionConfigSetSamplerParams>,
+    conversation_config_set_session_config: Option<FnConversationConfigSetSessionConfig>,
+    optional_args_create: Option<FnOptionalArgsCreate>,
+    optional_args_delete: Option<FnOptionalArgsDelete>,
+    optional_args_set_max_output_tokens: Option<FnOptionalArgsSetMaxOutputTokens>,
     conversation_config_set_system_message: FnConversationConfigSetSystemMessage,
     conversation_config_set_enable_constrained_decoding:
         Option<FnConversationConfigSetEnableConstrainedDecoding>,
@@ -249,6 +280,35 @@ impl LiteRtApi {
                     &lib,
                     b"litert_lm_conversation_config_create\0",
                 )?,
+                session_config_create: load_sym(&lib, b"litert_lm_session_config_create\0").ok(),
+                session_config_delete: load_sym(&lib, b"litert_lm_session_config_delete\0").ok(),
+                sampler_params_create: load_sym(&lib, b"litert_lm_sampler_params_create\0").ok(),
+                sampler_params_delete: load_sym(&lib, b"litert_lm_sampler_params_delete\0").ok(),
+                session_config_set_sampler_params: load_sym(
+                    &lib,
+                    b"litert_lm_session_config_set_sampler_params\0",
+                )
+                .ok(),
+                conversation_config_set_session_config: load_sym(
+                    &lib,
+                    b"litert_lm_conversation_config_set_session_config\0",
+                )
+                .ok(),
+                optional_args_create: load_sym(
+                    &lib,
+                    b"litert_lm_conversation_optional_args_create\0",
+                )
+                .ok(),
+                optional_args_delete: load_sym(
+                    &lib,
+                    b"litert_lm_conversation_optional_args_delete\0",
+                )
+                .ok(),
+                optional_args_set_max_output_tokens: load_sym(
+                    &lib,
+                    b"litert_lm_conversation_optional_args_set_max_output_tokens\0",
+                )
+                .ok(),
                 conversation_config_set_system_message: load_sym(
                     &lib,
                     b"litert_lm_conversation_config_set_system_message\0",
@@ -953,6 +1013,28 @@ fn create_conversation_blocking(
             });
         }
 
+        // Use pure Greedy decoding (argmax, kLiteRtLmSamplerTypeGreedy = 3) for deterministic,
+        // faster, zero-drift translation without softmax sorting or RNG overhead.
+        if let (Some(sc_new), Some(sc_del), Some(sp_new), Some(sp_del), Some(sc_set_sp), Some(cc_set_sc)) = (
+            api.session_config_create,
+            api.session_config_delete,
+            api.sampler_params_create,
+            api.sampler_params_delete,
+            api.session_config_set_sampler_params,
+            api.conversation_config_set_session_config,
+        ) {
+            let mut sc: *mut LiteRtLmSessionConfig = std::ptr::null_mut();
+            let mut sp: *mut LiteRtLmSamplerParams = std::ptr::null_mut();
+            if sc_new(&mut sc) == 0 && !sc.is_null() {
+                if sp_new(3, &mut sp) == 0 && !sp.is_null() {
+                    let _ = sc_set_sp(sc, sp);
+                    sp_del(sp);
+                }
+                let _ = cc_set_sc(cfg, sc);
+                sc_del(sc);
+            }
+        }
+
         // Disable unnecessary chatbot features: constrained decoding FSM & thinking channel.
         if let Some(f) = api.conversation_config_set_enable_constrained_decoding {
             let _ = f(cfg, false);
@@ -1241,15 +1323,36 @@ async fn run_litert_inference(
         tx: raw_tx,
     })));
 
-    let start_status = unsafe {
-        (api.conversation_send_message_stream)(
-            conv.ptr,
-            user_msg.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            on_stream_chunk,
-            cb_ptr.as_void(),
-        )
+    let start_status = {
+        let max_out_tokens =
+            ((prepared.request.source_text.chars().count() as i32) * 3).clamp(128, 1536);
+        let mut opt_args: *mut LiteRtLmConversationOptionalArgs = std::ptr::null_mut();
+        if let (Some(oa_new), Some(oa_set_max)) = (
+            api.optional_args_create,
+            api.optional_args_set_max_output_tokens,
+        ) {
+            unsafe {
+                if oa_new(&mut opt_args) == 0 && !opt_args.is_null() {
+                    let _ = oa_set_max(opt_args, max_out_tokens);
+                }
+            }
+        }
+        let st = unsafe {
+            (api.conversation_send_message_stream)(
+                conv.ptr,
+                user_msg.as_ptr(),
+                std::ptr::null(),
+                opt_args,
+                on_stream_chunk,
+                cb_ptr.as_void(),
+            )
+        };
+        if !opt_args.is_null() {
+            if let Some(oa_del) = api.optional_args_delete {
+                unsafe { oa_del(opt_args) };
+            }
+        }
+        st
     };
 
     if start_status != 0 {

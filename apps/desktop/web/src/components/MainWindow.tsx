@@ -43,6 +43,7 @@ export function MainWindow() {
   const [durationMs, setDurationMs] = useState<number | null>(null);
 
   const [translating, setTranslating] = useState(false);
+  const [liveTyping, setLiveTyping] = useState(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -102,8 +103,12 @@ export function MainWindow() {
     };
   }, [refreshState]);
 
-  const handleTranslate = async () => {
-    if (!sourceText.trim() || translating) return;
+  const handleTranslate = useCallback(async () => {
+    if (!sourceText.trim()) return;
+    if (activeReqRef.current) {
+      await cancelTranslation(activeReqRef.current).catch(() => {});
+      activeReqRef.current = null;
+    }
     setTranslating(true);
     setTranslatedText("");
     setErrorBanner(null);
@@ -144,7 +149,20 @@ export function MainWindow() {
       setErrorBanner(String(err));
       setTranslating(false);
     }
-  };
+  }, [sourceText, sourceLang, targetLang, mode, providerId, modelId]);
+
+  useEffect(() => {
+    if (!liveTyping) return;
+    if (!sourceText.trim()) {
+      setTranslatedText("");
+      setDurationMs(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      void handleTranslate();
+    }, 380);
+    return () => clearTimeout(timer);
+  }, [sourceText, sourceLang, targetLang, mode, providerId, modelId, liveTyping, handleTranslate]);
 
   const handleCancel = async () => {
     if (activeReqRef.current) {
@@ -369,7 +387,13 @@ export function MainWindow() {
           <div className="cans-pane">
             <div className="cans-pane-head">
               <span>译文（可直接编辑）</span>
-              <span>{durationMs !== null ? `${durationMs} ms` : ""}</span>
+              <span>
+                {durationMs !== null
+                  ? durationMs === 0
+                    ? "0 ms (缓存秒出)"
+                    : `${durationMs} ms`
+                  : ""}
+              </span>
             </div>
             <textarea
               className="cans-textarea"
@@ -480,7 +504,25 @@ export function MainWindow() {
             </select>
           </div>
 
-          <div className="cans-controls-right">
+          <div className="cans-controls-right" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 5,
+                fontSize: 12,
+                color: "var(--p-cans-muted)",
+                cursor: "pointer",
+              }}
+              title="开启后输入或粘贴停顿 0.38 秒自动开始流式翻译（类 DeepL 体验）"
+            >
+              <input
+                type="checkbox"
+                checked={liveTyping}
+                onChange={(e) => setLiveTyping(e.target.checked)}
+              />
+              边打边译
+            </label>
             {translating ? (
               <button className="cans-btn cans-btn-danger" onClick={() => void handleCancel()}>
                 取消翻译
