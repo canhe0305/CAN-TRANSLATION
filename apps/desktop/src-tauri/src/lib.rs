@@ -850,14 +850,14 @@ async fn start_screenshot_snip(app: tauri::AppHandle, state: State<'_, AppState>
     if let Some(m) = app.get_webview_window("main") {
         if m.is_visible().unwrap_or(false) {
             let _ = m.hide();
-            tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
         }
     }
 
     let (raw, data_url) = tokio::task::spawn_blocking(|| -> Result<_, String> {
         let raw = screen_ocr::capture_primary_screen()?;
-        let png = raw.to_png_data_url()?;
-        Ok((raw, png))
+        let preview = raw.to_fast_preview_data_url()?;
+        Ok((raw, preview))
     })
     .await
     .map_err(|e| format!("截屏线程异常：{e}"))??;
@@ -1460,7 +1460,7 @@ pub fn run() {
                         let handle = snip_app.clone();
                         std::thread::spawn(move || {
                             if let Ok(raw) = screen_ocr::capture_primary_screen() {
-                                if let Ok(data_url) = raw.to_png_data_url() {
+                                if let Ok(data_url) = raw.to_fast_preview_data_url() {
                                     if let Some(st) = handle.try_state::<AppState>() {
                                         if let Ok(mut g) = st.last_screen.lock() {
                                             *g = Some(raw);
@@ -1538,7 +1538,7 @@ pub fn run() {
                                 std::thread::spawn(move || {
                                     std::thread::sleep(std::time::Duration::from_millis(120));
                                     if let Ok(raw) = screen_ocr::capture_primary_screen() {
-                                        if let Ok(data_url) = raw.to_png_data_url() {
+                                        if let Ok(data_url) = raw.to_fast_preview_data_url() {
                                             if let Some(st) = handle.try_state::<AppState>() {
                                                 if let Ok(mut g) = st.last_screen.lock() {
                                                     *g = Some(raw);

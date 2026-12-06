@@ -26,7 +26,6 @@ import type {
   TranslationMode,
   WarmupStatus,
 } from "../types";
-import { HistoryDrawer } from "./HistoryDrawer";
 import { SettingsModal, type SettingsTabId } from "./SettingsModal";
 
 export function MainWindow() {
@@ -54,7 +53,6 @@ export function MainWindow() {
   const [ollamaModels, setOllamaModels] = useState<ModelInfo[]>([]);
   const [warmup, setWarmup] = useState<WarmupStatus | null>(null);
 
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("general");
 
@@ -270,12 +268,6 @@ export function MainWindow() {
               style={{ display: "inline-block", marginRight: 6 }}
             />
             ⤡ 迷你模式{settings ? ` (${settings.shortcut})` : ""}
-          </button>
-          <button className="cans-icon-btn" onClick={() => setHistoryOpen(true)}>
-            历史记录
-          </button>
-          <button className="cans-icon-btn" onClick={() => openSettingsTab("providers")}>
-            API / CLI
           </button>
           <button className="cans-icon-btn" onClick={() => openSettingsTab("general")}>
             设置
@@ -540,15 +532,6 @@ export function MainWindow() {
         </footer>
       </main>
 
-      <HistoryDrawer
-        open={historyOpen}
-        onClose={() => setHistoryOpen(false)}
-        onSelect={(item: HistoryRecord) => {
-          setSourceText(item.source_text);
-          setTranslatedText(item.translated_text);
-        }}
-      />
-
       <SettingsModal
         open={settingsOpen}
         initialTab={settingsInitialTab}
@@ -557,6 +540,11 @@ export function MainWindow() {
         providers={providers}
         settings={settings}
         onRefresh={refreshState}
+        onSelectHistory={(item: HistoryRecord) => {
+          setSourceText(item.source_text);
+          setTranslatedText(item.translated_text);
+          setSettingsOpen(false);
+        }}
       />
     </div>
   );

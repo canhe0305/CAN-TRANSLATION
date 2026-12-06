@@ -9,29 +9,54 @@ pub struct RawScreenCapture {
 }
 
 impl RawScreenCapture {
-    pub fn to_png_data_url(&self) -> Result<String, String> {
-        let mut rgba = Vec::with_capacity(self.bgra.len());
-        for px in self.bgra.chunks_exact(4) {
-            rgba.push(px[2]); // R
-            rgba.push(px[1]); // G
-            rgba.push(px[0]); // B
-            rgba.push(255);   // A
+    /// Build a fast 2x-downsampled uncompressed 24-bit BMP data URL for the snip overlay backdrop.
+    /// Zero DEFLATE/PNG compression -> ~5 ms even in Debug builds (vs ~2.5s for full-res PNG),
+    /// while full-resolution `self.bgra` stays intact in memory for pixel-accurate WinRT OCR.
+    pub fn to_fast_preview_data_url(&self) -> Result<String, String> {
+        let step: u32 = if self.width >= 1600 { 2 } else { 1 };
+        let pw = (self.width / step).max(1);
+        let ph = (self.height / step).max(1);
+        let row_bytes = (pw * 3) as usize;
+        let row_padded = (row_bytes + 3) & !3;
+        let pixel_bytes = row_padded * ph as usize;
+        let file_size = 54 + pixel_bytes;
+
+        let mut bmp = Vec::with_capacity(file_size);
+        // BITMAPFILEHEADER (14 bytes)
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&(file_size as u32).to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+        bmp.extend_from_slice(&54u32.to_le_bytes());
+        // BITMAPINFOHEADER (40 bytes), negative height = top-down DIB
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&(pw as i32).to_le_bytes());
+        bmp.extend_from_slice(&(-(ph as i32)).to_le_bytes());
+        bmp.extend_from_slice(&1u16.to_le_bytes()); // planes
+        bmp.extend_from_slice(&24u16.to_le_bytes()); // 24-bit BGR
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB (uncompressed)
+        bmp.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+        bmp.extend_from_slice(&2835u32.to_le_bytes());
+        bmp.extend_from_slice(&2835u32.to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+
+        let src_stride = (self.width * 4) as usize;
+        let pad = row_padded - row_bytes;
+        for y in 0..ph {
+            let src_row = (y * step) as usize * src_stride;
+            for x in 0..pw {
+                let idx = src_row + (x * step * 4) as usize;
+                bmp.push(self.bgra[idx]);     // B
+                bmp.push(self.bgra[idx + 1]); // G
+                bmp.push(self.bgra[idx + 2]); // R
+            }
+            for _ in 0..pad {
+                bmp.push(0);
+            }
         }
-        let mut png_bytes = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut png_bytes, self.width, self.height);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder.set_compression(png::Compression::Fast);
-            let mut writer = encoder
-                .write_header()
-                .map_err(|e| format!("PNG 编码头失败：{e}"))?;
-            writer
-                .write_image_data(&rgba)
-                .map_err(|e| format!("PNG 编码像素失败：{e}"))?;
-        }
-        let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
-        Ok(format!("data:image/png;base64,{b64}"))
+
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bmp);
+        Ok(format!("data:image/bmp;base64,{b64}"))
     }
 
     pub fn crop_normalized(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> Result<Self, String> {

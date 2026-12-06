@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import {
   cancelModelDownload,
   clearAllHistory,
+  deleteHistoryItem,
   deleteModel,
+  listHistory,
   listModels,
   listRecommendedModels,
   MODES,
@@ -16,6 +18,7 @@ import type {
   AppSettingsSnapshot,
   ConnectionStatus,
   DeviceCapabilities,
+  HistoryRecord,
   ModelInfo,
   RecommendedModel,
 } from "../types";
@@ -24,6 +27,7 @@ export type SettingsTabId =
   | "general"
   | "models"
   | "providers"
+  | "history"
   | "shortcuts"
   | "integrations"
   | "privacy"
@@ -37,6 +41,7 @@ interface Props {
   providers: ConnectionStatus[];
   settings: AppSettingsSnapshot | null;
   onRefresh: () => Promise<void>;
+  onSelectHistory?: (item: HistoryRecord) => void;
 }
 
 export function SettingsModal({
@@ -47,9 +52,12 @@ export function SettingsModal({
   providers,
   settings,
   onRefresh,
+  onSelectHistory,
 }: Props) {
   const [tab, setTab] = useState<SettingsTabId>(initialTab);
   const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
+  const [historyItems, setHistoryItems] = useState<HistoryRecord[]>([]);
+  const [historyQuery, setHistoryQuery] = useState("");
   const [recommended, setRecommended] = useState<RecommendedModel[]>([]);
   const [installedLitert, setInstalledLitert] = useState<ModelInfo[]>([]);
   const [installedOllama, setInstalledOllama] = useState<ModelInfo[]>([]);
@@ -91,12 +99,22 @@ export function SettingsModal({
     }
   };
 
+  const reloadHistory = async (q?: string) => {
+    try {
+      const rows = await listHistory(q);
+      setHistoryItems(rows);
+    } catch {
+      // ignore transient error
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
     setShortcutMsg("");
     setCloudFeedback("");
     void reloadModels();
+    void reloadHistory(historyQuery);
     if (settings) {
       setDefaultProvider(settings.default_provider);
       setDefaultModel(settings.default_model);
@@ -145,6 +163,7 @@ export function SettingsModal({
                 ["general", "通用 General"],
                 ["models", "本地模型 Models"],
                 ["providers", "云端 API"],
+                ["history", "历史记录 History"],
                 ["shortcuts", "全局划词 Shortcuts"],
                 ["integrations", "CLI & CAN PDF"],
                 ["privacy", "隐私 Privacy"],
@@ -615,6 +634,74 @@ export function SettingsModal({
                     </button>
                   </div>
                 </div>
+              </>
+            )}
+
+            {tab === "history" && (
+              <>
+                <div className="cans-card">
+                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <input
+                      className="cans-input"
+                      style={{ flex: 1 }}
+                      placeholder="搜索历史原文或译文..."
+                      value={historyQuery}
+                      onChange={(e) => {
+                        const q = e.target.value;
+                        setHistoryQuery(q);
+                        void reloadHistory(q);
+                      }}
+                    />
+                    <button
+                      className="cans-btn cans-btn-danger"
+                      style={{ padding: "6px 10px", fontSize: 12 }}
+                      onClick={async () => {
+                        await clearAllHistory();
+                        setHistoryItems([]);
+                      }}
+                    >
+                      清空全部
+                    </button>
+                  </div>
+                </div>
+
+                {historyItems.length === 0 ? (
+                  <div className="cans-card" style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                    暂无翻译历史记录。
+                  </div>
+                ) : (
+                  historyItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="cans-card"
+                      style={{ cursor: onSelectHistory ? "pointer" : "default", gap: 4 }}
+                      onClick={() => onSelectHistory?.(item)}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span style={{ fontSize: 11, color: "var(--p-cans-muted)" }}>
+                          {item.created_at} · {item.provider_id || "local"} / {item.model_id || ""}
+                        </span>
+                        <button
+                          className="cans-icon-btn"
+                          style={{ padding: "2px 6px", fontSize: 11 }}
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            await deleteHistoryItem(item.id);
+                            void reloadHistory(historyQuery);
+                          }}
+                        >
+                          删除
+                        </button>
+                      </div>
+                      <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                        {item.source_text.slice(0, 140)}
+                      </div>
+                      <div style={{ fontSize: 13, fontWeight: 500 }}>
+                        {item.translated_text.slice(0, 180)}
+                      </div>
+                    </div>
+                  ))
+                )}
               </>
             )}
 
