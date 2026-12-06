@@ -204,13 +204,29 @@ export function cancelScreenshotSnip(): Promise<void> {
   return invoke("cancel_screenshot_snip");
 }
 
+export interface TranslatedSnipBox {
+  original: string;
+  translated: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export function completeScreenshotSnip(
   x0: number,
   y0: number,
   x1: number,
   y1: number,
-): Promise<void> {
-  return invoke("complete_screenshot_snip", { x0, y0, x1, y1 });
+  targetLanguage?: string,
+): Promise<TranslatedSnipBox[]> {
+  return invoke("complete_screenshot_snip", {
+    x0,
+    y0,
+    x1,
+    y1,
+    targetLanguage: targetLanguage || null,
+  });
 }
 
 export function openSubtitleWindow(): Promise<void> {

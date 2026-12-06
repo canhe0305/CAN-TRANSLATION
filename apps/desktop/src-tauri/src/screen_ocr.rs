@@ -1,4 +1,15 @@
 use base64::Engine as _;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OcrLineBox {
+    pub text: String,
+    /// Normalized [0..1] coordinates relative to the cropped selection box.
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
 
 #[derive(Clone)]
 pub struct RawScreenCapture {
@@ -100,10 +111,10 @@ pub fn capture_primary_screen() -> Result<RawScreenCapture, String> {
     }
 }
 
-pub fn ocr_bgra_region(capture: &RawScreenCapture) -> Result<String, String> {
+pub fn ocr_bgra_region_boxes(capture: &RawScreenCapture) -> Result<Vec<OcrLineBox>, String> {
     #[cfg(target_os = "windows")]
     {
-        imp::ocr_bgra_region(capture)
+        imp::ocr_bgra_region_boxes(capture)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -114,7 +125,7 @@ pub fn ocr_bgra_region(capture: &RawScreenCapture) -> Result<String, String> {
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::RawScreenCapture;
+    use super::{OcrLineBox, RawScreenCapture};
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::DataWriter;
@@ -204,7 +215,7 @@ mod imp {
         }
     }
 
-    pub fn ocr_bgra_region(capture: &RawScreenCapture) -> Result<String, String> {
+    pub fn ocr_bgra_region_boxes(capture: &RawScreenCapture) -> Result<Vec<OcrLineBox>, String> {
         let writer = DataWriter::new().map_err(|e| format!("初始化 OCR 缓冲区失败：{e}"))?;
         writer
             .WriteBytes(&capture.bgra)
@@ -235,26 +246,52 @@ mod imp {
             .Lines()
             .map_err(|e| format!("读取 OCR 行结果失败：{e}"))?;
 
-        let mut out_lines = Vec::new();
+        let cw = capture.width.max(1) as f64;
+        let ch = capture.height.max(1) as f64;
+        let mut boxes = Vec::new();
+
         for i in 0..lines.Size().unwrap_or(0) {
             if let Ok(line) = lines.GetAt(i) {
-                if let Ok(text) = line.Text() {
-                    let s = text.to_string();
-                    if !s.trim().is_empty() {
-                        out_lines.push(s);
+                let text = line.Text().map(|t| t.to_string()).unwrap_or_default();
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let mut min_x = f64::MAX;
+                let mut min_y = f64::MAX;
+                let mut max_x = 0.0f64;
+                let mut max_y = 0.0f64;
+                if let Ok(words) = line.Words() {
+                    for w_idx in 0..words.Size().unwrap_or(0) {
+                        if let Ok(word) = words.GetAt(w_idx) {
+                            if let Ok(rect) = word.BoundingRect() {
+                                let x0 = rect.X as f64;
+                                let y0 = rect.Y as f64;
+                                let x1 = x0 + rect.Width as f64;
+                                let y1 = y0 + rect.Height as f64;
+                                min_x = min_x.min(x0);
+                                min_y = min_y.min(y0);
+                                max_x = max_x.max(x1);
+                                max_y = max_y.max(y1);
+                            }
+                        }
                     }
+                }
+                if min_x < max_x && min_y < max_y {
+                    boxes.push(OcrLineBox {
+                        text: text.trim().to_string(),
+                        x: (min_x / cw).clamp(0.0, 1.0),
+                        y: (min_y / ch).clamp(0.0, 1.0),
+                        w: ((max_x - min_x) / cw).clamp(0.02, 1.0),
+                        h: ((max_y - min_y) / ch).clamp(0.02, 1.0),
+                    });
                 }
             }
         }
 
-        if out_lines.is_empty() {
-            let fallback = result.Text().map(|t| t.to_string()).unwrap_or_default();
-            if fallback.trim().is_empty() {
-                return Err("未在框选区域识别到清晰文字，请尝试框选更大的文字区域".to_string());
-            }
-            return Ok(fallback.trim().to_string());
+        if boxes.is_empty() {
+            return Err("未在框选区域识别到清晰文字，请尝试框选更大的文字区域".to_string());
         }
 
-        Ok(out_lines.join("\n"))
+        Ok(boxes)
     }
 }

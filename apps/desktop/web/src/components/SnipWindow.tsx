@@ -4,6 +4,7 @@ import {
   cancelScreenshotSnip,
   completeScreenshotSnip,
   getLastScreenshotPng,
+  type TranslatedSnipBox,
 } from "../tauri";
 
 interface Point {
@@ -11,15 +12,25 @@ interface Point {
   y: number;
 }
 
+interface SelectionRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export function SnipWindow() {
   const [imageUrl, setImageUrl] = useState<string>("");
   const [startPt, setStartPt] = useState<Point | null>(null);
   const [currPt, setCurrPt] = useState<Point | null>(null);
+  const [lockedRect, setLockedRect] = useState<SelectionRect | null>(null);
+  const [boxes, setBoxes] = useState<TranslatedSnipBox[]>([]);
+  const [showOriginal, setShowOriginal] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
   useEffect(() => {
-    // Pull the already-captured PNG immediately on mount (zero event race).
     void getLastScreenshotPng()
       .then((img) => {
         if (img) setImageUrl(img);
@@ -30,7 +41,11 @@ export function SnipWindow() {
       setImageUrl(ev.payload.image);
       setStartPt(null);
       setCurrPt(null);
+      setLockedRect(null);
+      setBoxes([]);
+      setShowOriginal(false);
       setBusy(false);
+      setCopied(false);
       setErrorMsg("");
     });
     const onKeyDown = (e: KeyboardEvent) => {
@@ -46,7 +61,7 @@ export function SnipWindow() {
     };
   }, []);
 
-  const rect =
+  const draggingRect: SelectionRect | null =
     startPt && currPt
       ? {
           left: Math.min(startPt.x, currPt.x),
@@ -56,33 +71,69 @@ export function SnipWindow() {
         }
       : null;
 
+  const activeRect = lockedRect ?? draggingRect;
+
   const handleMouseUp = async () => {
-    if (!rect || busy) {
+    if (!draggingRect || busy) {
       setStartPt(null);
       setCurrPt(null);
       return;
     }
-    if (rect.width < 10 || rect.height < 10) {
+    if (draggingRect.width < 12 || draggingRect.height < 12) {
       setStartPt(null);
       setCurrPt(null);
       return;
     }
+    setLockedRect(draggingRect);
+    setStartPt(null);
+    setCurrPt(null);
     setBusy(true);
+    setErrorMsg("");
+    setBoxes([]);
+
     const w = window.innerWidth || 1;
     const h = window.innerHeight || 1;
     try {
-      await completeScreenshotSnip(
-        rect.left / w,
-        rect.top / h,
-        (rect.left + rect.width) / w,
-        (rect.top + rect.height) / h,
+      const result = await completeScreenshotSnip(
+        draggingRect.left / w,
+        draggingRect.top / h,
+        (draggingRect.left + draggingRect.width) / w,
+        (draggingRect.top + draggingRect.height) / h,
       );
+      setBoxes(result);
     } catch (err) {
       setErrorMsg(String(err));
+      setLockedRect(null);
+    } finally {
       setBusy(false);
-      setStartPt(null);
-      setCurrPt(null);
     }
+  };
+
+  const resetSelection = () => {
+    setLockedRect(null);
+    setBoxes([]);
+    setShowOriginal(false);
+    setErrorMsg("");
+    setStartPt(null);
+    setCurrPt(null);
+  };
+
+  const handleCopyAll = async () => {
+    const text = boxes.map((b) => b.translated).join("\n");
+    if (!text) return;
+    await navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1400);
+  };
+
+  const toolbarBtn: React.CSSProperties = {
+    background: "rgba(255,255,255,0.12)",
+    color: "#f4f6f4",
+    border: "none",
+    borderRadius: 6,
+    padding: "5px 10px",
+    fontSize: 12,
+    cursor: "pointer",
   };
 
   return (
@@ -92,7 +143,7 @@ export function SnipWindow() {
           void cancelScreenshotSnip();
           return;
         }
-        if (e.button !== 0 || busy) return;
+        if (e.button !== 0 || busy || lockedRect) return;
         setErrorMsg("");
         setStartPt({ x: e.clientX, y: e.clientY });
         setCurrPt({ x: e.clientX, y: e.clientY });
@@ -109,7 +160,7 @@ export function SnipWindow() {
       style={{
         position: "fixed",
         inset: 0,
-        cursor: "crosshair",
+        cursor: lockedRect ? "default" : "crosshair",
         userSelect: "none",
         overflow: "hidden",
         background: "#000",
@@ -132,18 +183,17 @@ export function SnipWindow() {
         />
       )}
 
-      {rect && imageUrl && (
+      {activeRect && imageUrl && (
         <div
           style={{
             position: "absolute",
-            left: rect.left,
-            top: rect.top,
-            width: rect.width,
-            height: rect.height,
+            left: activeRect.left,
+            top: activeRect.top,
+            width: activeRect.width,
+            height: activeRect.height,
             overflow: "hidden",
             border: "2px solid #22c55e",
-            boxShadow: "0 0 0 1px rgba(0,0,0,0.45)",
-            pointerEvents: "none",
+            boxShadow: "0 8px 32px rgba(0,0,0,0.45)",
           }}
         >
           <img
@@ -152,37 +202,125 @@ export function SnipWindow() {
             draggable={false}
             style={{
               position: "absolute",
-              left: -rect.left,
-              top: -rect.top,
+              left: -activeRect.left,
+              top: -activeRect.top,
               width: "100vw",
               height: "100vh",
               objectFit: "fill",
+              pointerEvents: "none",
             }}
           />
+
+          {/* WeChat-style in-place translated text overlay directly on top of each OCR line */}
+          {!showOriginal &&
+            boxes.map((b, idx) => {
+              const pxH = Math.max(18, b.h * activeRect.height);
+              const fontSize = Math.max(12, Math.min(28, Math.round(pxH * 0.72)));
+              return (
+                <div
+                  key={idx}
+                  title={b.original}
+                  style={{
+                    position: "absolute",
+                    left: `${b.x * 100}%`,
+                    top: `${b.y * 100}%`,
+                    minWidth: `${b.w * 100}%`,
+                    maxWidth: `${(1 - b.x) * 100}%`,
+                    minHeight: `${b.h * 100}%`,
+                    background: "rgba(248, 250, 248, 0.96)",
+                    color: "#141614",
+                    fontSize,
+                    lineHeight: 1.25,
+                    fontWeight: 500,
+                    padding: "2px 6px",
+                    borderRadius: 4,
+                    boxShadow: "0 1px 4px rgba(0,0,0,0.25)",
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word",
+                    userSelect: "text",
+                  }}
+                >
+                  {b.translated}
+                </div>
+              );
+            })}
         </div>
       )}
 
-      <div
-        style={{
-          position: "fixed",
-          top: 18,
-          left: "50%",
-          transform: "translateX(-50%)",
-          background: "rgba(18, 20, 22, 0.88)",
-          color: "#f4f6f4",
-          padding: "7px 14px",
-          borderRadius: 999,
-          fontSize: 13,
-          border: "1px solid rgba(255,255,255,0.16)",
-          pointerEvents: "none",
-        }}
-      >
-        {busy
-          ? "正在离线识别文字并呼出翻译..."
-          : errorMsg
+      {/* Floating WeChat-style mini toolbar right below the selected region */}
+      {lockedRect && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            position: "fixed",
+            left: Math.max(12, Math.min(lockedRect.left, window.innerWidth - 340)),
+            top:
+              lockedRect.top + lockedRect.height + 52 < window.innerHeight
+                ? lockedRect.top + lockedRect.height + 10
+                : Math.max(12, lockedRect.top - 46),
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            background: "rgba(18, 20, 22, 0.92)",
+            padding: "6px 10px",
+            borderRadius: 10,
+            border: "1px solid rgba(255,255,255,0.16)",
+            boxShadow: "0 6px 24px rgba(0,0,0,0.4)",
+          }}
+        >
+          {busy ? (
+            <span style={{ fontSize: 12, color: "#a3e635", padding: "0 6px" }}>
+              原位识别翻译中...
+            </span>
+          ) : (
+            <>
+              <button
+                style={{
+                  ...toolbarBtn,
+                  background: showOriginal ? "#22c55e" : "rgba(255,255,255,0.12)",
+                }}
+                onClick={() => setShowOriginal((v) => !v)}
+              >
+                {showOriginal ? "看译文" : "对照原文"}
+              </button>
+              <button style={toolbarBtn} onClick={() => void handleCopyAll()}>
+                {copied ? "已复制" : "复制译文"}
+              </button>
+              <button style={toolbarBtn} onClick={resetSelection}>
+                重选
+              </button>
+              <button
+                style={{ ...toolbarBtn, background: "#dc2626" }}
+                onClick={() => void cancelScreenshotSnip()}
+              >
+                完成 (Esc)
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {!lockedRect && (
+        <div
+          style={{
+            position: "fixed",
+            top: 18,
+            left: "50%",
+            transform: "translateX(-50%)",
+            background: "rgba(18, 20, 22, 0.88)",
+            color: "#f4f6f4",
+            padding: "7px 14px",
+            borderRadius: 999,
+            fontSize: 13,
+            border: "1px solid rgba(255,255,255,0.16)",
+            pointerEvents: "none",
+          }}
+        >
+          {errorMsg
             ? `提示：${errorMsg}（请重新框选或按 Esc 退出）`
-            : "拖动鼠标框选屏幕任意文字区域 · 松手即离线 OCR 翻译 · 右键或 Esc 取消"}
-      </div>
+            : "拖动鼠标框选屏幕区域 · 松手原位直接覆盖译文 · 右键或 Esc 退出"}
+        </div>
+      )}
     </div>
   );
 }

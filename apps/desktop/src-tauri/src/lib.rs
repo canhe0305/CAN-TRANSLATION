@@ -886,19 +886,25 @@ fn cancel_screenshot_snip(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Serialize, Clone)]
+pub struct TranslatedSnipBox {
+    pub original: String,
+    pub translated: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
 #[tauri::command]
 async fn complete_screenshot_snip(
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
     x0: f64,
     y0: f64,
     x1: f64,
     y1: f64,
-) -> Result<(), String> {
-    if let Some(snip) = app.get_webview_window("snip") {
-        let _ = snip.hide();
-    }
-
+    target_language: Option<String>,
+) -> Result<Vec<TranslatedSnipBox>, String> {
     let raw = state
         .last_screen
         .lock()
@@ -907,18 +913,78 @@ async fn complete_screenshot_snip(
         .ok_or_else(|| "未找到截屏缓存，请重新截屏".to_string())?;
 
     let cropped = raw.crop_normalized(x0, y0, x1, y1)?;
-    let ocr_text = tokio::task::spawn_blocking(move || screen_ocr::ocr_bgra_region(&cropped))
+    let ocr_boxes = tokio::task::spawn_blocking(move || screen_ocr::ocr_bgra_region_boxes(&cropped))
         .await
         .map_err(|e| format!("OCR 线程异常：{e}"))??;
 
-    show_quick_window(
-        &app,
-        quick_capture::CapturedText {
-            text: ocr_text,
-            capture_mode: quick_capture::CaptureMode::Selection,
-        },
-    );
-    Ok(())
+    // Batch all OCR lines into ONE single fast translation call (preserving 1-to-1 line alignment).
+    let combined = ocr_boxes
+        .iter()
+        .map(|b| b.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let target_lang = target_language.unwrap_or_else(|| "zh-CN".to_string());
+    let service = state.build_service();
+    let req = TranslationRequest {
+        id: Uuid::new_v4().to_string(),
+        source_text: combined,
+        source_language: Language::Auto,
+        target_language: Language::from_code(&target_lang),
+        mode: TranslationMode::Natural,
+        context: None,
+        structured_context: Default::default(),
+        provider_id: None,
+        model_id: None,
+        stream: false,
+    };
+
+    let res = service
+        .translate(req)
+        .await
+        .map_err(|e| format!("{}（{}）", e.message, e.suggestion))?;
+
+    let translated_lines: Vec<String> = res
+        .translated_text
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    let mut out = Vec::with_capacity(ocr_boxes.len());
+    if translated_lines.len() == ocr_boxes.len() {
+        for (b, t) in ocr_boxes.into_iter().zip(translated_lines.into_iter()) {
+            out.push(TranslatedSnipBox {
+                original: b.text,
+                translated: t,
+                x: b.x,
+                y: b.y,
+                w: b.w,
+                h: b.h,
+            });
+        }
+    } else {
+        // Fallback if model merged lines: distribute cleanly or overlay full translated text on union box.
+        let min_x = ocr_boxes.iter().map(|b| b.x).fold(1.0f64, f64::min);
+        let min_y = ocr_boxes.iter().map(|b| b.y).fold(1.0f64, f64::min);
+        let max_x = ocr_boxes.iter().map(|b| b.x + b.w).fold(0.0f64, f64::max);
+        let max_y = ocr_boxes.iter().map(|b| b.y + b.h).fold(0.0f64, f64::max);
+        let orig_all = ocr_boxes
+            .into_iter()
+            .map(|b| b.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        out.push(TranslatedSnipBox {
+            original: orig_all,
+            translated: res.translated_text.trim().to_string(),
+            x: min_x,
+            y: min_y,
+            w: (max_x - min_x).max(0.2),
+            h: (max_y - min_y).max(0.1),
+        });
+    }
+
+    Ok(out)
 }
 
 #[tauri::command]
