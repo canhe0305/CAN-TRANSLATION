@@ -114,6 +114,86 @@ pub struct SubtitleSegmentPayload {
     pub timestamp: String,
 }
 
+#[derive(Serialize, Clone)]
+pub struct CloudProviderProfile {
+    pub id: String,
+    pub name: String,
+    pub protocol: String, // "openai" | "anthropic"
+    pub base_url: String,
+    pub model: String,
+    pub suggested_models: Vec<String>,
+    pub has_key: bool,
+    pub is_active: bool,
+}
+
+#[derive(Serialize)]
+pub struct CloudTestResult {
+    pub reachable: bool,
+    pub latency_ms: u64,
+    pub detail: String,
+}
+
+fn builtin_cloud_profiles() -> Vec<(&'static str, &'static str, &'static str, &'static str, &'static str, &'static [&'static str])> {
+    vec![
+        (
+            "glm",
+            "智谱 GLM",
+            "openai",
+            "https://open.bigmodel.cn/api/paas/v4",
+            "glm-4.5-air",
+            &["glm-4.5-air", "glm-4.5", "glm-4-plus", "glm-4-flash"],
+        ),
+        (
+            "glm_coding",
+            "GLM Coding",
+            "openai",
+            "https://open.bigmodel.cn/api/coding/paas/v4",
+            "glm-4.5",
+            &["glm-4.5", "glm-4.5-air", "glm-4.7"],
+        ),
+        (
+            "deepseek",
+            "DeepSeek",
+            "openai",
+            "https://api.deepseek.com/v1",
+            "deepseek-chat",
+            &["deepseek-chat", "deepseek-reasoner"],
+        ),
+        (
+            "openai",
+            "OpenAI",
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-4o-mini",
+            &["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+        ),
+        (
+            "openrouter",
+            "OpenRouter",
+            "openai",
+            "https://openrouter.ai/api/v1",
+            "openai/gpt-4o-mini",
+            &["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet", "google/gemini-2.5-flash"],
+        ),
+        (
+            "anthropic",
+            "Anthropic",
+            "anthropic",
+            DEFAULT_ANTHROPIC_ENDPOINT,
+            "claude-sonnet-4-20250514",
+            &["claude-sonnet-4-20250514", "claude-3-5-haiku-20241022"],
+        ),
+        (
+            "custom",
+            "自定义 API",
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-4o-mini",
+            &[],
+        ),
+    ]
+}
+
 struct AppState {
     storage: LocalStorage,
     creds: OsCredentialStore,
@@ -205,44 +285,53 @@ impl AppState {
             reg.register(Arc::new(ol) as Arc<dyn TranslationProvider>);
         }
 
-        let openai_url = self
-            .storage
-            .get_setting("openai.base_url")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
-        let openai_model = self
-            .storage
-            .get_setting("openai.model")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "gpt-4o-mini".to_string());
-        let openai_key = self.creds.get_api_key("openai").ok().flatten().unwrap_or_default();
-        let mut oa_cfg = OpenAiConfig::new("openai", openai_url, openai_key);
-        oa_cfg.default_model = Some(openai_model);
-        if let Ok(oa) = OpenAiCompatibleProvider::new(oa_cfg) {
-            reg.register(Arc::new(oa) as Arc<dyn TranslationProvider>);
-        }
+        for (id, _name, protocol, def_url, def_model, _suggested) in builtin_cloud_profiles() {
+            let url = self
+                .storage
+                .get_setting(&format!("cloud.{id}.base_url"))
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    if id == "openai" {
+                        self.storage.get_setting("openai.base_url").ok().flatten()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| def_url.to_string());
+            let model = self
+                .storage
+                .get_setting(&format!("cloud.{id}.model"))
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    if id == "openai" {
+                        self.storage.get_setting("openai.model").ok().flatten()
+                    } else if id == "anthropic" {
+                        self.storage.get_setting("anthropic.model").ok().flatten()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| def_model.to_string());
+            let key = self.creds.get_api_key(id).ok().flatten().unwrap_or_default();
 
-        let anthropic_model = self
-            .storage
-            .get_setting("anthropic.model")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "claude-sonnet-4-20250514".to_string());
-        let anthropic_key = self
-            .creds
-            .get_api_key(ANTHROPIC_PROVIDER_ID)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        if let Ok(an) = AnthropicProvider::new(AnthropicConfig {
-            base_url: DEFAULT_ANTHROPIC_ENDPOINT.to_string(),
-            api_key: anthropic_key,
-            default_model: anthropic_model,
-            ..AnthropicConfig::default()
-        }) {
-            reg.register(Arc::new(an) as Arc<dyn TranslationProvider>);
+            if protocol == "anthropic" {
+                if let Ok(an) = AnthropicProvider::new(AnthropicConfig {
+                    base_url: url,
+                    api_key: key,
+                    default_model: model,
+                    ..AnthropicConfig::default()
+                }) {
+                    reg.register(Arc::new(an) as Arc<dyn TranslationProvider>);
+                }
+            } else {
+                let mut oa_cfg = OpenAiConfig::new(id, url, key);
+                oa_cfg.default_model = Some(model);
+                if let Ok(oa) = OpenAiCompatibleProvider::new(oa_cfg) {
+                    reg.register(Arc::new(oa) as Arc<dyn TranslationProvider>);
+                }
+            }
         }
 
         if let Ok(mut guard) = self.registry.write() {
@@ -445,54 +534,139 @@ async fn get_device_and_providers(state: State<'_, AppState>) -> Result<DeviceAn
     };
     providers.push(ollama_status);
 
-    // 3. Cloud APIs: instant local credential check (<1ms); live HTTP probe only runs when user clicks Test!
-    let openai_url = state
-        .storage
-        .get_setting("openai.base_url")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
-    let openai_has_key = state
-        .creds
-        .get_api_key("openai")
-        .ok()
-        .flatten()
-        .map(|k| !k.trim().is_empty())
-        .unwrap_or(false);
-    providers.push(ConnectionStatus {
-        provider_id: "openai".to_string(),
-        kind: can_translate_core::ProviderKind::OpenAiCompatible,
-        endpoint: openai_url,
-        reachable: openai_has_key,
-        version: None,
-        detail: Some(if openai_has_key {
-            "已配置 Key".to_string()
-        } else {
-            "未配置 API Key".to_string()
-        }),
-    });
-
-    let anthropic_has_key = state
-        .creds
-        .get_api_key(ANTHROPIC_PROVIDER_ID)
-        .ok()
-        .flatten()
-        .map(|k| !k.trim().is_empty())
-        .unwrap_or(false);
-    providers.push(ConnectionStatus {
-        provider_id: ANTHROPIC_PROVIDER_ID.to_string(),
-        kind: can_translate_core::ProviderKind::Anthropic,
-        endpoint: DEFAULT_ANTHROPIC_ENDPOINT.to_string(),
-        reachable: anthropic_has_key,
-        version: None,
-        detail: Some(if anthropic_has_key {
-            "已配置 Key".to_string()
-        } else {
-            "未配置 API Key".to_string()
-        }),
-    });
+    // 3. Cloud APIs: instant local credential check (<1ms) for all profiles
+    for (id, _name, protocol, def_url, _def_model, _) in builtin_cloud_profiles() {
+        let url = state
+            .storage
+            .get_setting(&format!("cloud.{id}.base_url"))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| def_url.to_string());
+        let has_key = state
+            .creds
+            .get_api_key(id)
+            .ok()
+            .flatten()
+            .map(|k| !k.trim().is_empty())
+            .unwrap_or(false);
+        providers.push(ConnectionStatus {
+            provider_id: id.to_string(),
+            kind: if protocol == "anthropic" {
+                can_translate_core::ProviderKind::Anthropic
+            } else {
+                can_translate_core::ProviderKind::OpenAiCompatible
+            },
+            endpoint: url,
+            reachable: has_key,
+            version: None,
+            detail: Some(if has_key {
+                "已配置 Key".to_string()
+            } else {
+                "未配置 API Key".to_string()
+            }),
+        });
+    }
 
     Ok(DeviceAndProviders { device, providers })
+}
+
+#[tauri::command]
+fn list_cloud_provider_profiles(state: State<'_, AppState>) -> Vec<CloudProviderProfile> {
+    let active_provider = state
+        .storage
+        .get_setting("general.default_provider")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string());
+
+    builtin_cloud_profiles()
+        .into_iter()
+        .map(|(id, name, protocol, def_url, def_model, suggested)| {
+            let base_url = state
+                .storage
+                .get_setting(&format!("cloud.{id}.base_url"))
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| def_url.to_string());
+            let model = state
+                .storage
+                .get_setting(&format!("cloud.{id}.model"))
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| def_model.to_string());
+            let has_key = state
+                .creds
+                .get_api_key(id)
+                .ok()
+                .flatten()
+                .map(|k| !k.trim().is_empty())
+                .unwrap_or(false);
+            CloudProviderProfile {
+                id: id.to_string(),
+                name: name.to_string(),
+                protocol: protocol.to_string(),
+                base_url,
+                model,
+                suggested_models: suggested.iter().map(|s| s.to_string()).collect(),
+                has_key,
+                is_active: active_provider == id,
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn save_cloud_provider_profile(
+    state: State<'_, AppState>,
+    provider_id: String,
+    base_url: String,
+    model_id: String,
+    api_key: Option<String>,
+    activate: bool,
+) -> Result<(), String> {
+    let id = provider_id.trim();
+    if let Some(key) = api_key {
+        if !key.trim().is_empty() {
+            state.creds.set_api_key(id, key.trim())?;
+        }
+    }
+    state
+        .storage
+        .set_setting(&format!("cloud.{id}.base_url"), base_url.trim())?;
+    state
+        .storage
+        .set_setting(&format!("cloud.{id}.model"), model_id.trim())?;
+    if activate {
+        state.storage.set_setting("general.default_provider", id)?;
+        state
+            .storage
+            .set_setting("general.default_model", model_id.trim())?;
+    }
+    state.rebuild_registry();
+    Ok(())
+}
+
+#[tauri::command]
+async fn test_cloud_provider_profile(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<CloudTestResult, String> {
+    let started = std::time::Instant::now();
+    let reg = state.current_registry();
+    let provider = reg
+        .get(&provider_id)
+        .ok_or_else(|| format!("未找到供应商：{provider_id}"))?;
+    let st = provider
+        .check_connection()
+        .await
+        .map_err(|e| TranslationError::from(e).message)?;
+    Ok(CloudTestResult {
+        reachable: st.reachable,
+        latency_ms: started.elapsed().as_millis() as u64,
+        detail: st
+            .detail
+            .unwrap_or_else(|| if st.reachable { "连接成功".to_string() } else { "连接失败".to_string() }),
+    })
 }
 
 #[tauri::command]
@@ -1783,6 +1957,9 @@ pub fn run() {
             get_settings_snapshot,
             save_general_settings,
             save_cloud_provider,
+            list_cloud_provider_profiles,
+            save_cloud_provider_profile,
+            test_cloud_provider_profile,
             update_global_shortcut,
             trigger_quick_translate,
             get_warmup_status,

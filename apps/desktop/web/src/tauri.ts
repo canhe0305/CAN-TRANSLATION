@@ -167,6 +167,41 @@ export function saveGeneralSettings(params: {
   return invoke("save_general_settings", params);
 }
 
+export interface CloudProviderProfile {
+  id: string;
+  name: string;
+  protocol: "openai" | "anthropic";
+  base_url: string;
+  model: string;
+  suggested_models: string[];
+  has_key: boolean;
+  is_active: boolean;
+}
+
+export interface CloudTestResult {
+  reachable: boolean;
+  latency_ms: number;
+  detail: string;
+}
+
+export function listCloudProviderProfiles(): Promise<CloudProviderProfile[]> {
+  return invoke("list_cloud_provider_profiles");
+}
+
+export function saveCloudProviderProfile(params: {
+  providerId: string;
+  baseUrl: string;
+  modelId: string;
+  apiKey?: string;
+  activate: boolean;
+}): Promise<void> {
+  return invoke("save_cloud_provider_profile", params);
+}
+
+export function testCloudProviderProfile(providerId: string): Promise<CloudTestResult> {
+  return invoke("test_cloud_provider_profile", { providerId });
+}
+
 export function saveCloudProvider(params: {
   providerId: string;
   baseUrl?: string;

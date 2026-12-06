@@ -9,6 +9,7 @@ import {
   getSettingsSnapshot,
   getWarmupStatus,
   LANGUAGES,
+  listCloudProviderProfiles,
   listModels,
   MODES,
   openSubtitleWindow,
@@ -16,6 +17,7 @@ import {
   startScreenshotSnip,
   startTranslation,
   switchToQuickFromMain,
+  type CloudProviderProfile,
 } from "../tauri";
 import type {
   AppSettingsSnapshot,
@@ -51,6 +53,7 @@ export function MainWindow() {
   const [settings, setSettings] = useState<AppSettingsSnapshot | null>(null);
   const [litertModels, setLitertModels] = useState<ModelInfo[]>([]);
   const [ollamaModels, setOllamaModels] = useState<ModelInfo[]>([]);
+  const [cloudProfiles, setCloudProfiles] = useState<CloudProviderProfile[]>([]);
   const [warmup, setWarmup] = useState<WarmupStatus | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -65,18 +68,20 @@ export function MainWindow() {
 
   const refreshState = useCallback(async () => {
     try {
-      const [info, snap, lrt, oll, wu] = await Promise.all([
+      const [info, snap, lrt, oll, wu, clouds] = await Promise.all([
         getDeviceAndProviders(),
         getSettingsSnapshot(),
         listModels("litert").catch(() => []),
         listModels("ollama").catch(() => []),
         getWarmupStatus().catch(() => null),
+        listCloudProviderProfiles().catch(() => []),
       ]);
       setDevice(info.device);
       setProviders(info.providers);
       setSettings(snap);
       setLitertModels(lrt);
       setOllamaModels(oll);
+      setCloudProfiles(clouds);
       if (wu) setWarmup(wu);
       setProviderId(snap.default_provider);
       setModelId(snap.default_model);
@@ -226,17 +231,10 @@ export function MainWindow() {
   for (const m of ollamaModels) {
     addOpt("ollama", m.id, `Ollama · ${m.id}`);
   }
-  if (settings) {
-    addOpt(
-      "openai",
-      settings.openai_model,
-      `API (OpenAI兼容) · ${settings.openai_model}${settings.openai_has_key ? "" : " [未配Key]"}`,
-    );
-    addOpt(
-      "anthropic",
-      settings.anthropic_model,
-      `API (Anthropic) · ${settings.anthropic_model}${settings.anthropic_has_key ? "" : " [未配Key]"}`,
-    );
+  for (const p of cloudProfiles) {
+    if (p.has_key || p.id === providerId) {
+      addOpt(p.id, p.model, `${p.name} · ${p.model}${p.has_key ? "" : " [未配Key]"}`);
+    }
   }
   addOpt(providerId, modelId, `${providerId} · ${modelId}`);
 

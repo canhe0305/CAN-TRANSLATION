@@ -4,15 +4,18 @@ import {
   clearAllHistory,
   deleteHistoryItem,
   deleteModel,
+  listCloudProviderProfiles,
   listHistory,
   listModels,
   listRecommendedModels,
   MODES,
-  saveCloudProvider,
+  saveCloudProviderProfile,
   saveGeneralSettings,
   startModelDownload,
+  testCloudProviderProfile,
   triggerQuickTranslate,
   updateGlobalShortcut,
+  type CloudProviderProfile,
 } from "../tauri";
 import type {
   AppSettingsSnapshot,
@@ -74,11 +77,13 @@ export function SettingsModal({
   const [ollamaUrl, setOllamaUrl] = useState("http://127.0.0.1:11434");
   const [historyEnabled, setHistoryEnabled] = useState(true);
 
-  const [openaiUrl, setOpenaiUrl] = useState("https://api.openai.com/v1");
-  const [openaiModel, setOpenaiModel] = useState("gpt-4o-mini");
-  const [openaiKey, setOpenaiKey] = useState("");
-  const [anthropicModel, setAnthropicModel] = useState("claude-sonnet-4-20250514");
-  const [anthropicKey, setAnthropicKey] = useState("");
+  const [cloudProfiles, setCloudProfiles] = useState<CloudProviderProfile[]>([]);
+  const [selectedCloudId, setSelectedCloudId] = useState("glm");
+  const [editBaseUrl, setEditBaseUrl] = useState("");
+  const [editModel, setEditModel] = useState("");
+  const [editKey, setEditKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
+  const [testingCloud, setTestingCloud] = useState(false);
   const [cloudFeedback, setCloudFeedback] = useState("");
 
   const [shortcut, setShortcut] = useState("Ctrl+Shift+T");
@@ -108,6 +113,31 @@ export function SettingsModal({
     }
   };
 
+  const selectCloudProfile = (p: CloudProviderProfile) => {
+    setSelectedCloudId(p.id);
+    setEditBaseUrl(p.base_url);
+    setEditModel(p.model);
+    setEditKey("");
+    setShowKey(false);
+    setCloudFeedback("");
+  };
+
+  const reloadCloudProfiles = async (keepId?: string) => {
+    try {
+      const list = await listCloudProviderProfiles();
+      setCloudProfiles(list);
+      const targetId = keepId || list.find((p) => p.is_active)?.id || selectedCloudId || "glm";
+      const found = list.find((p) => p.id === targetId) || list[0];
+      if (found) {
+        setSelectedCloudId(found.id);
+        setEditBaseUrl(found.base_url);
+        setEditModel(found.model);
+      }
+    } catch {
+      // ignore transient error
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
@@ -115,15 +145,13 @@ export function SettingsModal({
     setCloudFeedback("");
     void reloadModels();
     void reloadHistory(historyQuery);
+    void reloadCloudProfiles();
     if (settings) {
       setDefaultProvider(settings.default_provider);
       setDefaultModel(settings.default_model);
       setDefaultMode(settings.default_mode);
       setOllamaUrl(settings.ollama_url);
       setHistoryEnabled(settings.history_enabled);
-      setOpenaiUrl(settings.openai_base_url);
-      setOpenaiModel(settings.openai_model);
-      setAnthropicModel(settings.anthropic_model);
       setShortcut(settings.shortcut);
     }
   }, [open, initialTab, settings]);
@@ -194,17 +222,21 @@ export function SettingsModal({
                     onChange={(e) => {
                       const next = e.target.value;
                       setDefaultProvider(next);
-                      if (next === "openai") setDefaultModel(openaiModel);
-                      if (next === "anthropic") setDefaultModel(anthropicModel);
-                      if (next === "litert" && !defaultModel.endsWith(".litertlm")) {
+                      const prof = cloudProfiles.find((p) => p.id === next);
+                      if (prof) {
+                        setDefaultModel(prof.model);
+                      } else if (next === "litert" && !defaultModel.endsWith(".litertlm")) {
                         setDefaultModel("gemma-4-E2B-it.litertlm");
                       }
                     }}
                   >
                     <option value="litert">LiteRT-LM（内置零安装，默认推荐）</option>
                     <option value="ollama">Ollama（本机服务）</option>
-                    <option value="openai">OpenAI Compatible（云端 API）</option>
-                    <option value="anthropic">Anthropic（云端 API）</option>
+                    {cloudProfiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}（云端 API{p.has_key ? " · 已配Key" : ""}）
+                      </option>
+                    ))}
                   </select>
 
                   <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>当前默认模型 ID</label>
@@ -419,254 +451,247 @@ export function SettingsModal({
               </>
             )}
 
-            {tab === "providers" && (
-              <>
-                <div className="cans-card" style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
-                  配置云端 API 后，点击「设为当前引擎」或在主界面底部下拉框即可随时切换；API Key 仅加密保存在 Windows 凭据管理器 / macOS Keychain 中。
-                </div>
+            {tab === "providers" && (() => {
+              const activeProfile =
+                cloudProfiles.find((p) => p.id === selectedCloudId) || cloudProfiles[0];
+              return (
+                <div style={{ display: "flex", gap: 12, minHeight: 360 }}>
+                  {/* Left Cherry Studio / CC-Switch style provider list */}
+                  <div
+                    style={{
+                      width: 152,
+                      flexShrink: 0,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                      borderRight: "1px solid var(--p-cans-border)",
+                      paddingRight: 10,
+                    }}
+                  >
+                    {cloudProfiles.map((p) => {
+                      const selected = p.id === selectedCloudId;
+                      return (
+                        <button
+                          key={p.id}
+                          onClick={() => selectCloudProfile(p)}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 6,
+                            padding: "8px 10px",
+                            borderRadius: 8,
+                            border: "none",
+                            cursor: "pointer",
+                            textAlign: "left",
+                            fontSize: 12,
+                            fontWeight: selected ? 600 : 400,
+                            background: selected ? "var(--p-cans-soft)" : "transparent",
+                            color: "var(--p-cans-ink)",
+                          }}
+                        >
+                          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <span className={`cans-dot ${p.has_key ? "" : "offline"}`} />
+                            {p.name}
+                          </span>
+                          {p.is_active && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                padding: "1px 5px",
+                                borderRadius: 4,
+                                background: "#15803d",
+                                color: "#fff",
+                              }}
+                            >
+                              使用中
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                {cloudFeedback && (
-                  <div className="cans-status-banner" style={{ fontSize: 12 }}>
-                    <span>{cloudFeedback}</span>
-                  </div>
-                )}
+                  {/* Right detail editor */}
+                  {activeProfile && (
+                    <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
+                      <div className="cans-card">
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                          }}
+                        >
+                          <strong style={{ fontSize: 14 }}>{activeProfile.name}</strong>
+                          <span className="cans-pill">
+                            <span className={`cans-dot ${activeProfile.has_key ? "" : "offline"}`} />
+                            {activeProfile.is_active
+                              ? "当前生效"
+                              : activeProfile.has_key
+                                ? "已保存 Key"
+                                : "未配置 Key"}
+                          </span>
+                        </div>
 
-                <div className="cans-card">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <strong style={{ fontSize: 13 }}>
-                      OpenAI Compatible API（支持 智谱 GLM / DeepSeek / OpenRouter / OpenAI）
-                    </strong>
-                    <span className="cans-pill">
-                      <span className={`cans-dot ${settings?.openai_has_key ? "" : "offline"}`} />
-                      {settings?.default_provider === "openai"
-                        ? "当前使用中"
-                        : settings?.openai_has_key
-                          ? "已保存 Key"
-                          : "未配置 Key"}
-                    </span>
-                  </div>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    <button
-                      className="cans-icon-btn"
-                      style={{ fontSize: 11, padding: "3px 8px" }}
-                      onClick={() => {
-                        setOpenaiUrl("https://open.bigmodel.cn/api/paas/v4");
-                        setOpenaiModel("glm-4.5-air");
-                      }}
-                    >
-                      填入 智谱 GLM (通用)
-                    </button>
-                    <button
-                      className="cans-icon-btn"
-                      style={{ fontSize: 11, padding: "3px 8px" }}
-                      onClick={() => {
-                        setOpenaiUrl("https://open.bigmodel.cn/api/coding/paas/v4");
-                        setOpenaiModel("glm-4.5");
-                      }}
-                    >
-                      填入 智谱 GLM Coding 订阅
-                    </button>
-                    <button
-                      className="cans-icon-btn"
-                      style={{ fontSize: 11, padding: "3px 8px" }}
-                      onClick={() => {
-                        setOpenaiUrl("https://api.deepseek.com/v1");
-                        setOpenaiModel("deepseek-chat");
-                      }}
-                    >
-                      填入 DeepSeek
-                    </button>
-                    <button
-                      className="cans-icon-btn"
-                      style={{ fontSize: 11, padding: "3px 8px" }}
-                      onClick={() => {
-                        setOpenaiUrl("https://api.openai.com/v1");
-                        setOpenaiModel("gpt-4o-mini");
-                      }}
-                    >
-                      填入 OpenAI
-                    </button>
-                    <button
-                      className="cans-icon-btn"
-                      style={{ fontSize: 11, padding: "3px 8px" }}
-                      onClick={() => {
-                        setOpenaiUrl("https://openrouter.ai/api/v1");
-                        setOpenaiModel("openai/gpt-4o-mini");
-                      }}
-                    >
-                      填入 OpenRouter
-                    </button>
-                  </div>
-                  <div style={{ fontSize: 11, color: "var(--p-cans-muted)" }}>
-                    智谱 GLM 常用模型 ID：<code>glm-4.5-air</code> / <code>glm-4.5</code> / <code>glm-4-plus</code> / <code>glm-4-flash</code>（按你的订阅档位填写即可）
-                  </div>
-                  <input
-                    className="cans-input"
-                    placeholder="Base URL (e.g. https://api.openai.com/v1)"
-                    value={openaiUrl}
-                    onChange={(e) => setOpenaiUrl(e.target.value)}
-                  />
-                  <input
-                    className="cans-input"
-                    placeholder="Model ID (e.g. gpt-4o-mini / deepseek-chat)"
-                    value={openaiModel}
-                    onChange={(e) => setOpenaiModel(e.target.value)}
-                  />
-                  <input
-                    className="cans-input"
-                    type="password"
-                    placeholder={
-                      settings?.openai_has_key
-                        ? "已保存在系统凭据库（留空保持不变，输入新值则覆盖）"
-                        : "输入 API Key（sk-...，仅存入操作系统凭据库）"
-                    }
-                    value={openaiKey}
-                    onChange={(e) => setOpenaiKey(e.target.value)}
-                  />
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <button
-                      className="cans-btn cans-btn-soft"
-                      onClick={async () => {
-                        setCloudFeedback("正在保存并测试连接...");
-                        try {
-                          const st = await saveCloudProvider({
-                            providerId: "openai",
-                            baseUrl: openaiUrl.trim(),
-                            modelId: openaiModel.trim(),
-                            apiKey: openaiKey.trim() || undefined,
-                          });
-                          setOpenaiKey("");
-                          setCloudFeedback(
-                            `API 测试：${st.reachable ? "连接成功（可点击右侧立即使用）" : st.detail || "连接失败，请检查 Base URL 与 API Key"}`,
-                          );
-                          void onRefresh();
-                        } catch (e) {
-                          setCloudFeedback(`保存/测试失败：${String(e)}`);
-                        }
-                      }}
-                    >
-                      保存并测试连接
-                    </button>
-                    <button
-                      className="cans-btn cans-btn-primary"
-                      onClick={async () => {
-                        setCloudFeedback("正在保存并切换...");
-                        try {
-                          await saveGeneralSettings({
-                            defaultProvider: "openai",
-                            defaultModel: openaiModel.trim(),
-                            defaultMode,
-                            ollamaUrl,
-                            historyEnabled,
-                          });
-                          const st = await saveCloudProvider({
-                            providerId: "openai",
-                            baseUrl: openaiUrl.trim(),
-                            modelId: openaiModel.trim(),
-                            apiKey: openaiKey.trim() || undefined,
-                          });
-                          setOpenaiKey("");
-                          setCloudFeedback(
-                            st.reachable
-                              ? `已切换到 ${openaiModel.trim()}（连接测试通过）`
-                              : `已切换到 ${openaiModel.trim()}，但测试返回：${st.detail || "连接失败"}`,
-                          );
-                          void onRefresh();
-                        } catch (e) {
-                          setCloudFeedback(`保存失败：${String(e)}`);
-                        }
-                      }}
-                    >
-                      保存并立即使用
-                    </button>
-                  </div>
-                </div>
+                        <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                          API Key（独立保存在系统凭据库，各供应商互不覆盖）
+                        </label>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <input
+                            className="cans-input"
+                            style={{ flex: 1 }}
+                            type={showKey ? "text" : "password"}
+                            placeholder={
+                              activeProfile.has_key
+                                ? "已保存在系统凭据库（留空保持不变，输入新值则更新）"
+                                : `输入 ${activeProfile.name} API Key`
+                            }
+                            value={editKey}
+                            onChange={(e) => setEditKey(e.target.value)}
+                          />
+                          <button
+                            className="cans-icon-btn"
+                            onClick={() => setShowKey((s) => !s)}
+                            title="显示/隐藏 Key"
+                          >
+                            {showKey ? "隐藏" : "显示"}
+                          </button>
+                        </div>
 
-                <div className="cans-card">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <strong style={{ fontSize: 13 }}>Anthropic Messages API</strong>
-                    <span className="cans-pill">
-                      <span className={`cans-dot ${settings?.anthropic_has_key ? "" : "offline"}`} />
-                      {settings?.default_provider === "anthropic"
-                        ? "当前使用中"
-                        : settings?.anthropic_has_key
-                          ? "已保存 Key"
-                          : "未配置 Key"}
-                    </span>
-                  </div>
-                  <input
-                    className="cans-input"
-                    placeholder="Model ID (e.g. claude-sonnet-4-20250514)"
-                    value={anthropicModel}
-                    onChange={(e) => setAnthropicModel(e.target.value)}
-                  />
-                  <input
-                    className="cans-input"
-                    type="password"
-                    placeholder={
-                      settings?.anthropic_has_key
-                        ? "已保存在系统凭据库（留空保持不变）"
-                        : "输入 Anthropic API Key（sk-ant-...）"
-                    }
-                    value={anthropicKey}
-                    onChange={(e) => setAnthropicKey(e.target.value)}
-                  />
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <button
-                      className="cans-btn cans-btn-soft"
-                      onClick={async () => {
-                        try {
-                          const st = await saveCloudProvider({
-                            providerId: "anthropic",
-                            modelId: anthropicModel,
-                            apiKey: anthropicKey || undefined,
-                          });
-                          setAnthropicKey("");
-                          setCloudFeedback(
-                            `Anthropic 测试：${st.reachable ? "连接成功（可点击右侧切换使用）" : st.detail || "连接失败，请检查 API Key"}`,
-                          );
-                          await onRefresh();
-                        } catch (e) {
-                          setCloudFeedback(`Anthropic 保存/测试失败：${String(e)}`);
-                        }
-                      }}
-                    >
-                      保存并测试连接
-                    </button>
-                    <button
-                      className="cans-btn cans-btn-primary"
-                      onClick={async () => {
-                        try {
-                          const st = await saveCloudProvider({
-                            providerId: "anthropic",
-                            modelId: anthropicModel.trim(),
-                            apiKey: anthropicKey.trim() || undefined,
-                          });
-                          setAnthropicKey("");
-                          await saveGeneralSettings({
-                            defaultProvider: "anthropic",
-                            defaultModel: anthropicModel.trim(),
-                            defaultMode,
-                            ollamaUrl,
-                            historyEnabled,
-                          });
-                          setCloudFeedback(
-                            st.reachable
-                              ? `已保存并切换到 Anthropic (${anthropicModel.trim()})`
-                              : `已保存并切换到 Anthropic，但测试返回：${st.detail || "连接失败"}`,
-                          );
-                          await onRefresh();
-                        } catch (e) {
-                          setCloudFeedback(`保存失败：${String(e)}`);
-                        }
-                      }}
-                    >
-                      保存并立即使用
-                    </button>
-                  </div>
+                        <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                          API 地址 (Base URL)
+                        </label>
+                        <input
+                          className="cans-input"
+                          value={editBaseUrl}
+                          onChange={(e) => setEditBaseUrl(e.target.value)}
+                          placeholder="https://..."
+                        />
+
+                        <label style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                          默认模型 ID
+                        </label>
+                        <input
+                          className="cans-input"
+                          value={editModel}
+                          onChange={(e) => setEditModel(e.target.value)}
+                          placeholder="输入模型名称"
+                        />
+
+                        {activeProfile.suggested_models.length > 0 && (
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            {activeProfile.suggested_models.map((m) => (
+                              <button
+                                key={m}
+                                className="cans-icon-btn"
+                                style={{
+                                  fontSize: 11,
+                                  padding: "3px 8px",
+                                  background:
+                                    editModel === m ? "var(--p-cans-soft)" : undefined,
+                                }}
+                                onClick={() => setEditModel(m)}
+                              >
+                                {m}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
+                          <button
+                            className="cans-btn cans-btn-soft"
+                            onClick={async () => {
+                              try {
+                                await saveCloudProviderProfile({
+                                  providerId: activeProfile.id,
+                                  baseUrl: editBaseUrl,
+                                  modelId: editModel,
+                                  apiKey: editKey.trim() || undefined,
+                                  activate: false,
+                                });
+                                setEditKey("");
+                                setCloudFeedback(`已保存 ${activeProfile.name} 配置`);
+                                await reloadCloudProfiles(activeProfile.id);
+                                void onRefresh();
+                              } catch (e) {
+                                setCloudFeedback(`保存失败：${String(e)}`);
+                              }
+                            }}
+                          >
+                            保存
+                          </button>
+
+                          <button
+                            className="cans-btn cans-btn-soft"
+                            disabled={testingCloud}
+                            onClick={async () => {
+                              setTestingCloud(true);
+                              setCloudFeedback("正在检测连通性...");
+                              try {
+                                await saveCloudProviderProfile({
+                                  providerId: activeProfile.id,
+                                  baseUrl: editBaseUrl,
+                                  modelId: editModel,
+                                  apiKey: editKey.trim() || undefined,
+                                  activate: false,
+                                });
+                                setEditKey("");
+                                const res = await testCloudProviderProfile(activeProfile.id);
+                                setCloudFeedback(
+                                  res.reachable
+                                    ? `✓ 连接成功（${res.latency_ms} ms）`
+                                    : `✕ 检测失败（${res.latency_ms} ms）：${res.detail}`,
+                                );
+                                await reloadCloudProfiles(activeProfile.id);
+                              } catch (e) {
+                                setCloudFeedback(`检测异常：${String(e)}`);
+                              } finally {
+                                setTestingCloud(false);
+                              }
+                            }}
+                          >
+                            {testingCloud ? "检测中..." : "检测连通性"}
+                          </button>
+
+                          <button
+                            className="cans-btn cans-btn-primary"
+                            onClick={async () => {
+                              try {
+                                await saveCloudProviderProfile({
+                                  providerId: activeProfile.id,
+                                  baseUrl: editBaseUrl,
+                                  modelId: editModel,
+                                  apiKey: editKey.trim() || undefined,
+                                  activate: true,
+                                });
+                                setEditKey("");
+                                setCloudFeedback(
+                                  `已立即切换为 ${activeProfile.name} (${editModel})`,
+                                );
+                                await reloadCloudProfiles(activeProfile.id);
+                                void onRefresh();
+                              } catch (e) {
+                                setCloudFeedback(`切换失败：${String(e)}`);
+                              }
+                            }}
+                          >
+                            设为当前翻译引擎
+                          </button>
+                        </div>
+                      </div>
+
+                      {cloudFeedback && (
+                        <div className="cans-status-banner" style={{ fontSize: 12 }}>
+                          <span>{cloudFeedback}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-              </>
-            )}
+              );
+            })()}
 
             {tab === "history" && (
               <>
