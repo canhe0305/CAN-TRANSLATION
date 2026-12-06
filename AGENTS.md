@@ -1,0 +1,106 @@
+# AGENTS.md — CAN Translate
+
+> **CAN Ecosystem Member (`can-translate`)** · Local-first, provider-independent AI translation engine, desktop app, CLI, and MCP server designed to interoperate seamlessly with sibling apps (**CAN PDF**, **CAN Word**).
+> Machine-readable capability descriptor: [`can-manifest.json`](./can-manifest.json)
+
+---
+
+## 1. 30-Second Agent Quick-Start (Calling CAN Translate)
+
+Other agents and CAN Suite apps should integrate via **MCP stdio** (preferred for tool-using agents) or **CLI `--json` / stdin piping** (preferred for shell pipelines with `canpdf` / `canword`).
+
+### A. MCP Server (`JSON-RPC 2.0`, protocol `2024-11-05`)
+```bash
+cantranslate --models-dir <path-to-models> mcp
+```
+Exposed MCP tools (`crates/can-translate-cli/src/mcp.rs`):
+| Tool | Required Args | Optional Args | Purpose |
+| :--- | :--- | :--- | :--- |
+| `translate_health` | — | — | Check LiteRT-LM / Ollama status & host RAM/disk tier |
+| `translate_list_models` | — | `providerId` (`litert` \| `ollama`) | List installed local models |
+| `translate_detect_language` | `text` | — | Fast offline language detection (distinguishes `zh-CN` vs `zh-TW`) |
+| `translate_text` | `text`, `targetLanguage` | `sourceLanguage` (`auto`), `mode`, `context`, `providerId`, `modelId` | Faithful local translation with placeholder protection |
+
+### B. CLI & Inter-App Piping (`canpdf` / `canword` → `cantranslate`)
+All CLI commands accept `--json` and emit the unified CAN Suite envelope:
+```json
+{ "ok": true, "command": "translate", "data": { ... } }
+```
+Common invocations:
+```powershell
+# Health & installed models
+cantranslate --json --models-dir <dir> detect
+
+# Direct text translation
+cantranslate --json --models-dir <dir> translate --to zh-CN --mode technical "Zero-copy IPC pipeline"
+
+# Pipe from CAN PDF (or CAN Word) via stdin
+canpdf text paper.pdf --pages 1-2 | cantranslate --models-dir <dir> translate --to zh-CN --mode academic
+```
+Supported `--mode` values: `faithful` (default), `natural`, `academic`, `technical`, `literal`.
+
+---
+
+## 2. Repository & Crate Map
+
+```text
+CAN-TRANSLATION/
+├── can-manifest.json                  # Machine-readable CAN Ecosystem manifest
+├── AGENTS.md                          # This file (fast onboarding for coding & orchestrator agents)
+├── README.md                          # User-facing overview & download/build guide
+├── ARCHITECTURE.md                    # System architecture & CAN Suite interface contracts
+├── WHITEPAPER.md                      # Product design & engineering philosophy
+├── config/recommended-models.json     # Curated local .litertlm / Ollama model catalog
+├── crates/
+│   ├── can-translate-core/            # Pure Rust domain types, Language detection, Prompt/Protection, TranslationService (zero UI deps)
+│   ├── can-translate-providers/       # Provider adapters: LiteRT-LM C ABI (GPU/CPU + audio), Ollama, OpenAI-compatible (DeepSeek/GLM/OpenAI/OpenRouter), Anthropic
+│   ├── can-translate-storage/         # Local SQLite (settings & history) + OS Credential Store (keyring v3)
+│   ├── can-translate-platform/        # Host RAM/CPU/disk capability detection
+│   └── can-translate-cli/             # `cantranslate` CLI + `cantranslate mcp` stdio server
+└── apps/desktop/
+    ├── src-tauri/                     # Tauri 2 Rust shell (tray, shortcuts, Win32 Screenshot OCR, WASAPI live audio, portable mode)
+    └── web/                           # React 19 + Vite + TypeScript UI (MainWindow, QuickWindow, SnipWindow, SubtitleWindow, SettingsModal)
+```
+
+---
+
+## 3. Data, Secrets & Runtime Paths
+
+- **Standard Install Data Dir**:
+  - Windows: `%APPDATA%\app.can.translate\` (`can-translate.db`, `models/`, `litert-cache/`)
+  - macOS: `~/Library/Application Support/app.can.translate/`
+- **Windows Portable Mode**: Place an empty `portable` (or `portable.txt`) file next to `can-translate.exe` → all app data (`can-translate.db`, `models/`, `litert-cache/`) automatically relocates to `<exe_dir>\data\`.
+- **Models Directory Override**: Set `CAN_TRANSLATE_MODELS_DIR` env var (desktop) or pass `--models-dir` (CLI/MCP).
+- **API Keys**: Stored **exclusively** in OS Credential Manager (`keyring` v3 with `windows-native` / `apple-native`). Never written to plaintext files or the git repo.
+
+---
+
+## 4. Architectural Invariants (Do Not Break)
+
+1. **Single-Model Local Architecture**: Local text translation AND live simultaneous interpretation both run on `Gemma 4 E2B` (`gemma-4-E2B-it.litertlm`) via LiteRT-LM C ABI. **Never add a second local ASR model** (e.g. Whisper/Zipformer/sherpa-onnx).
+2. **Tauri 2 Windows Deadlock Guard**: Never call `WebviewWindowBuilder::new(...).build()` synchronously inside a `#[tauri::command]`, `run_on_main_thread`, or tray callback on Windows — always spawn an `async` command or background task.
+3. **Keyring Native Features**: Root `Cargo.toml` must keep `keyring = { version = "3", features = ["windows-native", "apple-native"] }`; without native features, keys are silently dropped on exit.
+4. **Strict Verify-Before-Save for Cloud APIs**: Never persist or activate a cloud API profile until an ephemeral `/chat/completions` (or Anthropic) probe succeeds.
+5. **Icon Rebuild Trigger**: `apps/desktop/src-tauri/build.rs` emits `cargo:rerun-if-changed=icons/...` so icon updates always recompile `resource.lib`.
+6. **Clean Git Hygiene**: Never commit local model binaries, `dist/`, `target/`, `runtime/`, or internal scratch/test logs.
+
+---
+
+## 5. Build, Test & Release Commands
+
+```powershell
+# Unit tests (all Rust crates)
+cargo test --workspace
+
+# Fast frontend build
+cd apps/desktop/web; npm run build
+
+# Fast incremental desktop check / Debug build (avoid slow LTO during iteration)
+cd apps/desktop/src-tauri; cargo check --features custom-protocol
+
+# Production Release build (Windows/macOS, with embedded frontend)
+cd apps/desktop/src-tauri; cargo build --release --features custom-protocol
+
+# Trigger GitHub Actions Release (Win Setup .exe + Win Portable .zip + macOS arm64/x64 .dmg)
+git tag v0.x.y; git push origin v0.x.y
+```
