@@ -35,7 +35,7 @@ struct Cli {
     provider: String,
 
     /// Directory containing .litertlm models
-    #[arg(long, global = true, default_value = r"d:\AI CODING\litertlm-evaluation\models")]
+    #[arg(long, global = true, default_value = "models")]
     models_dir: PathBuf,
 
     /// LiteRT-LM backend: "gpu" or "cpu"

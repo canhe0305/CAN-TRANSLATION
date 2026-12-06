@@ -879,7 +879,7 @@ export function SettingsModal({
                           args: ["mcp"],
                         },
                         canpdf: {
-                          command: "E:\\AI CODING\\CAN PDF\\src-tauri\\target\\release\\canpdf.exe",
+                          command: "<path-to-canpdf>/canpdf.exe",
                           args: ["mcp"],
                         },
                       },
@@ -899,7 +899,7 @@ export function SettingsModal({
                               args: ["mcp"],
                             },
                             canpdf: {
-                              command: "E:\\AI CODING\\CAN PDF\\src-tauri\\target\\release\\canpdf.exe",
+                              command: "<path-to-canpdf>/canpdf.exe",
                               args: ["mcp"],
                             },
                           },

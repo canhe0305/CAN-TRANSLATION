@@ -219,11 +219,12 @@ impl AppState {
         let creds = OsCredentialStore;
 
         let default_models_dir = app_data_dir.join("models");
-        let eval_models_dir = PathBuf::from(r"d:\AI CODING\litertlm-evaluation\models");
-        let using_eval_dir = !has_litert_models(&default_models_dir) && has_litert_models(&eval_models_dir);
-        let (models_dir, cache_dir) = if using_eval_dir {
-            // Reuse pre-compiled GPU weight/program caches already alongside the .litertlm files.
-            (eval_models_dir, None)
+        let env_models_dir = std::env::var("CAN_TRANSLATE_MODELS_DIR")
+            .ok()
+            .map(PathBuf::from)
+            .filter(|p| has_litert_models(p));
+        let (models_dir, cache_dir) = if let Some(custom_dir) = env_models_dir {
+            (custom_dir, None)
         } else {
             let _ = std::fs::create_dir_all(&default_models_dir);
             (default_models_dir, Some(app_data_dir.join("litert-cache")))
@@ -1668,10 +1669,6 @@ fn resolve_cli_path() -> String {
                 return sibling.display().to_string();
             }
         }
-    }
-    let workspace_release = PathBuf::from(r"d:\AI CODING\CAN-TRANSLATION\target\release").join(bin_name);
-    if workspace_release.exists() {
-        return workspace_release.display().to_string();
     }
     bin_name.to_string()
 }

@@ -10,7 +10,7 @@
 
 实地检查本机代码库后发现：
 1. 白皮书中提到的 `Can Word` 目前在本地磁盘上尚未创建仓库。
-2. 现存已验证、支持 Windows 与 macOS 双端发布的 CAN 系列姐妹项目为 **`E:\AI CODING\CAN PDF`**。
+2. 现存已验证、支持 Windows 与 macOS 双端发布的 CAN 系列姐妹项目为 **`CAN PDF`**。
 3. `CAN PDF` 实际技术栈与工程约定：
    - **核心与桌面壳层**：Rust (`edition = 2021`) + **Tauri 2**（`decorations: false` 无边框、严格 CSP、Release LTO + strip）。
    - **双二进制形态**：桌面 GUI（`can-pdf`）+ 独立命令行与 MCP stdio 工具（`canpdf`），采用 `clap`、`--json` `JsonEnvelope { ok, command, data, error }`、MCP JSON-RPC 2.0 (`2024-11-05`)。

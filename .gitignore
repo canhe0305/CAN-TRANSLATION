@@ -8,11 +8,13 @@ apps/desktop/web/dist/
 apps/desktop/src-tauri/target/
 runtime/
 
-# Local databases, logs, and temporary files
+# Local databases, logs, and internal dev/test notes
 *.db
 *.sqlite
 *.sqlite3
 *.log
+TESTS.md
+CORTEX.md
 .DS_Store
 Thumbs.db
 

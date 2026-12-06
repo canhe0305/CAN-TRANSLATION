@@ -970,18 +970,8 @@ fn platform_lib_filename() -> &'static str {
 }
 
 fn fallback_library_candidates(filename: &str) -> Vec<PathBuf> {
+    #[allow(unused_mut)]
     let mut paths = vec![PathBuf::from("runtime").join(filename)];
-    #[cfg(target_os = "windows")]
-    {
-        paths.push(
-            PathBuf::from(r"d:\AI CODING\litertlm-evaluation\prototypes\windows\.venv\Lib\site-packages\litert_lm")
-                .join(filename),
-        );
-        paths.push(
-            PathBuf::from(r"d:\AI CODING\litertlm-evaluation\tmp\c_api\lib\windows_x86_64\bin")
-                .join(filename),
-        );
-    }
     #[cfg(target_os = "macos")]
     {
         paths.push(PathBuf::from("../Frameworks").join(filename));
