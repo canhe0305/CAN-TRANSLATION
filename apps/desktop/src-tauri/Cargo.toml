@@ -18,6 +18,9 @@ path = "src/main.rs"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 can-translate-core = { path = "../../../crates/can-translate-core" }
 can-translate-platform = { path = "../../../crates/can-translate-platform" }
