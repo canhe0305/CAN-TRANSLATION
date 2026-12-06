@@ -779,6 +779,19 @@ fn start_live_interpret(
     audio_capture::spawn_capture(audio_source, Arc::clone(&stop_flag), tx);
 
     let litert = Arc::clone(&state.litert);
+    let translation_service = state.build_service();
+    let active_provider = state
+        .storage
+        .get_setting("general.default_provider")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string());
+    let active_text_model = state
+        .storage
+        .get_setting("general.default_model")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| resolved_model.clone());
     let _ = app.emit(
         "subtitle:state",
         serde_json::json!({
@@ -790,6 +803,9 @@ fn start_live_interpret(
     );
 
     tauri::async_runtime::spawn(async move {
+        let mut rolling_context: std::collections::VecDeque<String> =
+            std::collections::VecDeque::with_capacity(3);
+
         while let Some(ev) = rx.recv().await {
             if stop_flag.load(Ordering::Relaxed) {
                 break;
@@ -805,20 +821,75 @@ fn start_live_interpret(
                 }
                 AudioCaptureEvent::SpeechWav(wav) => {
                     let _ = app.emit("subtitle:processing", true);
-                    match litert
-                        .translate_audio_wav(&resolved_model, &wav, &target_language)
-                        .await
-                    {
-                        Ok((src, dst, ms)) => {
-                            if !dst.trim().is_empty() {
-                                let payload = SubtitleSegmentPayload {
-                                    id: Uuid::new_v4().to_string(),
-                                    source_text: src,
-                                    translated_text: dst,
-                                    duration_ms: ms,
-                                    timestamp: format_hhmmss(),
-                                };
-                                let _ = app.emit("subtitle:segment", payload);
+                    match litert.transcribe_audio_wav(&resolved_model, &wav).await {
+                        Ok((src, asr_ms)) => {
+                            if src.trim().is_empty() {
+                                let _ = app.emit("subtitle:processing", false);
+                                continue;
+                            }
+
+                            let seg_id = Uuid::new_v4().to_string();
+                            let ts = format_hhmmss();
+
+                            // Emit verbatim transcript immediately (~0.5s) while text translation runs.
+                            let _ = app.emit(
+                                "subtitle:segment",
+                                SubtitleSegmentPayload {
+                                    id: seg_id.clone(),
+                                    source_text: src.clone(),
+                                    translated_text: String::new(),
+                                    duration_ms: asr_ms,
+                                    timestamp: ts.clone(),
+                                },
+                            );
+
+                            let ctx_str = if rolling_context.is_empty() {
+                                None
+                            } else {
+                                Some(format!(
+                                    "Live spoken conversation context (previous lines): {}",
+                                    rolling_context.iter().cloned().collect::<Vec<_>>().join(" ")
+                                ))
+                            };
+
+                            let req = TranslationRequest {
+                                id: seg_id.clone(),
+                                source_text: src.clone(),
+                                source_language: Language::Auto,
+                                target_language: Language::from_code(&target_language),
+                                mode: TranslationMode::Natural,
+                                context: ctx_str,
+                                structured_context: Default::default(),
+                                provider_id: Some(active_provider.clone()),
+                                model_id: Some(active_text_model.clone()),
+                                stream: false,
+                            };
+
+                            match translation_service.translate(req).await {
+                                Ok(res) => {
+                                    let final_dst = res.translated_text;
+                                    let total_ms = asr_ms + res.duration_ms;
+                                    if !final_dst.trim().is_empty() {
+                                        if rolling_context.len() >= 2 {
+                                            rolling_context.pop_front();
+                                        }
+                                        rolling_context.push_back(src.clone());
+
+                                        let _ = app.emit(
+                                            "subtitle:segment",
+                                            SubtitleSegmentPayload {
+                                                id: seg_id,
+                                                source_text: src,
+                                                translated_text: final_dst,
+                                                duration_ms: total_ms,
+                                                timestamp: ts,
+                                            },
+                                        );
+                                    }
+                                }
+                                Err(err) => {
+                                    let _ = app.emit("subtitle:error", err.message);
+                                }
                             }
                         }
                         Err(err) => {

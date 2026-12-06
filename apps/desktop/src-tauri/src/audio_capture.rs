@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -95,10 +95,12 @@ mod imp {
     };
 
     const TARGET_RATE: usize = 16_000;
-    const SPEECH_RMS_THRESHOLD: f32 = 0.012;
-    const SILENCE_CUT_MS: u64 = 650;
-    const MAX_UTTERANCE_SAMPLES: usize = TARGET_RATE * 5 + TARGET_RATE / 2; // 5.5s
-    const MIN_UTTERANCE_SAMPLES: usize = TARGET_RATE / 2; // 0.5s
+    const SPEECH_RMS_THRESHOLD: f32 = 0.018;
+    const VOICED_PACKETS_TO_TRIGGER: u32 = 3;
+    const SILENCE_CUT_MS: u64 = 700;
+    const PRE_ROLL_SAMPLES: usize = TARGET_RATE / 4; // 250ms pre-roll
+    const MAX_UTTERANCE_SAMPLES: usize = TARGET_RATE * 6; // 6.0s
+    const MIN_UTTERANCE_SAMPLES: usize = (TARGET_RATE * 4) / 5; // 0.8s
 
     pub fn run_wasapi_capture(
         source: AudioSource,
@@ -174,7 +176,10 @@ mod imp {
             .map_err(|e| format!("启动音频采集失败：{e}"))?;
 
         let mut speech_buf: Vec<i16> = Vec::with_capacity(MAX_UTTERANCE_SAMPLES);
+        let mut pre_roll: std::collections::VecDeque<i16> =
+            std::collections::VecDeque::with_capacity(PRE_ROLL_SAMPLES + 512);
         let mut in_speech = false;
+        let mut voiced_streak: u32 = 0;
         let mut last_voice_at = Instant::now();
         let mut last_level_sent = Instant::now();
         let mut resample_pos: f64 = 0.0;
@@ -226,28 +231,44 @@ mod imp {
                 }
 
                 if rms >= SPEECH_RMS_THRESHOLD {
-                    in_speech = true;
+                    voiced_streak = voiced_streak.saturating_add(1);
                     last_voice_at = Instant::now();
+                    if !in_speech && voiced_streak >= VOICED_PACKETS_TO_TRIGGER {
+                        in_speech = true;
+                        speech_buf.extend(pre_roll.iter().copied());
+                        pre_roll.clear();
+                    }
+                } else {
+                    voiced_streak = 0;
                 }
 
-                if in_speech && !mono.is_empty() {
+                if !mono.is_empty() {
                     let mut idx = resample_pos;
                     while (idx as usize) < mono.len() {
                         let s = mono[idx as usize].clamp(-1.0, 1.0);
-                        speech_buf.push((s * i16::MAX as f32) as i16);
+                        let sample = (s * i16::MAX as f32) as i16;
+                        if in_speech {
+                            speech_buf.push(sample);
+                        } else {
+                            if pre_roll.len() >= PRE_ROLL_SAMPLES {
+                                pre_roll.pop_front();
+                            }
+                            pre_roll.push_back(sample);
+                        }
                         idx += step;
                     }
                     resample_pos = idx - mono.len() as f64;
 
-                    let silence_elapsed = last_voice_at.elapsed() >= Duration::from_millis(SILENCE_CUT_MS);
-                    if speech_buf.len() >= MAX_UTTERANCE_SAMPLES || silence_elapsed {
-                        flush_utterance(&mut speech_buf, tx);
-                        if silence_elapsed {
-                            in_speech = false;
+                    if in_speech {
+                        let silence_elapsed =
+                            last_voice_at.elapsed() >= Duration::from_millis(SILENCE_CUT_MS);
+                        if speech_buf.len() >= MAX_UTTERANCE_SAMPLES || silence_elapsed {
+                            flush_utterance(&mut speech_buf, tx);
+                            if silence_elapsed {
+                                in_speech = false;
+                            }
                         }
                     }
-                } else {
-                    resample_pos = 0.0;
                 }
 
                 packet_len = capture_client.GetNextPacketSize().unwrap_or(0);

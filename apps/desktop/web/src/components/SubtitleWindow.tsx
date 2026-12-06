@@ -34,7 +34,16 @@ export function SubtitleWindow() {
       setProcessing(ev.payload);
     });
     const u4 = listen<SubtitleSegment>("subtitle:segment", (ev) => {
-      setSegments((prev) => [...prev.slice(-49), ev.payload]);
+      const seg = ev.payload;
+      setSegments((prev) => {
+        const idx = prev.findIndex((p) => p.id === seg.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = seg;
+          return next;
+        }
+        return [...prev.slice(-49), seg];
+      });
       setErrorMsg("");
     });
     const u5 = listen<string>("subtitle:error", (ev) => {
@@ -284,7 +293,11 @@ export function SubtitleWindow() {
                 </div>
               )}
               <div style={{ fontSize: 16, fontWeight: 600, color: "#ffffff" }}>
-                {seg.translated_text}{" "}
+                {seg.translated_text || (
+                  <span style={{ color: "#a3e635", fontSize: 13, fontWeight: 400 }}>
+                    正在翻译...
+                  </span>
+                )}{" "}
                 <span style={{ fontSize: 11, fontWeight: 400, color: "#71717a" }}>
                   ({seg.duration_ms} ms)
                 </span>

@@ -382,14 +382,14 @@ impl LiteRtProvider {
         Ok(start.elapsed().as_millis() as u64)
     }
 
-    /// Translate a 16 kHz mono WAV audio clip directly via Gemma 4's native audio encoder
-    /// inside LiteRT-LM (zero extra ASR model required). Returns `(source_transcript, translation, duration_ms)`.
-    pub async fn translate_audio_wav(
+    /// Transcribe a 16 kHz mono WAV audio clip verbatim via Gemma 4's native audio encoder.
+    /// Keeping ASR strictly separate from translation prevents 2B models from leaking prompts,
+    /// skipping translation, or generating chatty preambles.
+    pub async fn transcribe_audio_wav(
         &self,
         model_id: &str,
         wav_bytes: &[u8],
-        target_language: &str,
-    ) -> Result<(String, String, u64), ProviderError> {
+    ) -> Result<(String, u64), ProviderError> {
         let start = Instant::now();
         let api = self.get_or_load_api()?;
         let model_path = self.resolve_model_path(model_id)?;
@@ -422,37 +422,21 @@ impl LiteRtProvider {
             })?;
 
         let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
-        let target_label = match target_language {
-            "zh-CN" => "Simplified Chinese",
-            "zh-TW" => "Traditional Chinese",
-            "en" => "English",
-            "ja" => "Japanese",
-            "ko" => "Korean",
-            "fr" => "French",
-            "de" => "German",
-            "es" => "Spanish",
-            other => other,
-        };
-
-        let system_prompt = format!(
-            "You are a real-time meeting simultaneous interpreter. \
-             Listen to the audio clip. If it contains only silence, noise, or no intelligible speech, output exactly: SILENCE\n\
-             Otherwise, transcribe the speech accurately and translate it into {target_label}. \
-             Output ONLY two lines in this exact format with no extra commentary:\n\
-             SRC: <transcribed speech>\n\
-             DST: <{target_label} translation>"
-        );
+        let system_prompt = "You are a strict speech-to-text transcriber. \
+            Output ONLY the exact spoken words in their original language. \
+            Do NOT translate, do NOT explain, do NOT add greetings or prefixes. \
+            If the audio has no clear human speech, output only: [SILENCE]";
         let user_json = serde_json::json!({
             "role": "user",
             "content": [
                 { "type": "audio", "blob": b64 },
-                { "type": "text", "text": format!("Transcribe and translate this speech into {target_label}.") }
+                { "type": "text", "text": "Transcribe verbatim:" }
             ]
         })
         .to_string();
         let user_c = to_cstring(&user_json)?;
 
-        let conv = create_conversation_blocking(&api, engine_ref, &system_prompt)?;
+        let conv = create_conversation_blocking(&api, engine_ref, system_prompt)?;
         let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<RawChunkEvent>();
         let cb_ptr = SendCallbackPtr::new(CallbackContext {
             api: Arc::clone(&api),
@@ -494,13 +478,8 @@ impl LiteRtProvider {
         unsafe { cb_ptr.free() };
 
         let elapsed = start.elapsed().as_millis() as u64;
-        let trimmed = full.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("SILENCE") {
-            return Ok((String::new(), String::new(), elapsed));
-        }
-
-        let (src, dst) = parse_bilingual_lines(trimmed);
-        Ok((src, dst, elapsed))
+        let cleaned = sanitize_asr_transcript(&full);
+        Ok((cleaned, elapsed))
     }
 
     fn resolve_library_path(&self) -> Option<PathBuf> {
@@ -788,22 +767,36 @@ fn create_engine_blocking(
     try_create(true).or_else(|_| try_create(false))
 }
 
-fn parse_bilingual_lines(raw: &str) -> (String, String) {
-    let mut src = String::new();
-    let mut dst = String::new();
-    for line in raw.lines() {
-        let l = line.trim();
-        if let Some(rest) = l.strip_prefix("SRC:").or_else(|| l.strip_prefix("src:")) {
-            src = rest.trim().to_string();
-        } else if let Some(rest) = l.strip_prefix("DST:").or_else(|| l.strip_prefix("dst:")) {
-            dst = rest.trim().to_string();
-        }
+fn sanitize_asr_transcript(raw: &str) -> String {
+    let text = raw
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .replace('\n', " ")
+        .trim()
+        .to_string();
+    if text.len() < 2 {
+        return String::new();
     }
-    if dst.is_empty() {
-        (String::new(), raw.trim().to_string())
-    } else {
-        (src, dst)
+    let lower = text.to_ascii_lowercase();
+    const REJECT_PATTERNS: &[&str] = &[
+        "[silence]",
+        "silence",
+        "no clear human speech",
+        "no speech",
+        "transcribe verbatim",
+        "transcribe and translate",
+        "please provide the audio",
+        "请您提供",
+        "请提供您希望",
+        "语音助手",
+        "无法识别",
+        "没有检测到语音",
+    ];
+    if REJECT_PATTERNS.iter().any(|p| lower.contains(p)) {
+        return String::new();
     }
+    text
 }
 
 fn create_conversation_blocking(
