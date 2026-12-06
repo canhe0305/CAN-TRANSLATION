@@ -1,6 +1,10 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
-import { cancelScreenshotSnip, completeScreenshotSnip } from "../tauri";
+import {
+  cancelScreenshotSnip,
+  completeScreenshotSnip,
+  getLastScreenshotPng,
+} from "../tauri";
 
 interface Point {
   x: number;
@@ -15,6 +19,13 @@ export function SnipWindow() {
   const [errorMsg, setErrorMsg] = useState("");
 
   useEffect(() => {
+    // Pull the already-captured PNG immediately on mount (zero event race).
+    void getLastScreenshotPng()
+      .then((img) => {
+        if (img) setImageUrl(img);
+      })
+      .catch(() => {});
+
     const unlisten = listen<{ image: string }>("snip:ready", (ev) => {
       setImageUrl(ev.payload.image);
       setStartPt(null);

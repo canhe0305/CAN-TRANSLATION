@@ -192,6 +192,10 @@ export function getAudioWarmupReady(): Promise<boolean> {
   return invoke("get_audio_warmup_ready");
 }
 
+export function getLastScreenshotPng(): Promise<string | null> {
+  return invoke("get_last_screenshot_png");
+}
+
 export function startScreenshotSnip(): Promise<void> {
   return invoke("start_screenshot_snip");
 }

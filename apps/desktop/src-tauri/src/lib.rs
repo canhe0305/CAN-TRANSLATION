@@ -128,6 +128,7 @@ struct AppState {
     live_stop: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     quick_pinned: Arc<AtomicBool>,
     last_screen: Mutex<Option<screen_ocr::RawScreenCapture>>,
+    last_screen_png: Mutex<Option<String>>,
     translation_cache: Arc<Mutex<HashMap<String, can_translate_core::TranslationResult>>>,
 }
 
@@ -180,6 +181,7 @@ impl AppState {
             audio_warmed: Arc::new(AtomicBool::new(false)),
             quick_pinned: Arc::new(AtomicBool::new(false)),
             last_screen: Mutex::new(None),
+            last_screen_png: Mutex::new(None),
             translation_cache: Arc::new(Mutex::new(HashMap::new())),
         };
         state.rebuild_registry();
@@ -803,7 +805,7 @@ fn get_audio_warmup_ready(state: State<'_, AppState>) -> bool {
 }
 
 #[tauri::command]
-fn open_subtitle_window(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+async fn open_subtitle_window(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let win = ensure_subtitle_window(&app)?;
     let _ = win.unminimize();
     let _ = win.set_always_on_top(true);
@@ -836,21 +838,35 @@ fn open_subtitle_window(app: tauri::AppHandle, state: State<'_, AppState>) -> Re
 }
 
 #[tauri::command]
-fn start_screenshot_snip(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+fn get_last_screenshot_png(state: State<'_, AppState>) -> Option<String> {
+    state.last_screen_png.lock().ok().and_then(|g| g.clone())
+}
+
+#[tauri::command]
+async fn start_screenshot_snip(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     if let Some(q) = app.get_webview_window("quick") {
         let _ = q.hide();
     }
     if let Some(m) = app.get_webview_window("main") {
         if m.is_visible().unwrap_or(false) {
             let _ = m.hide();
-            std::thread::sleep(std::time::Duration::from_millis(120));
+            tokio::time::sleep(std::time::Duration::from_millis(160)).await;
         }
     }
 
-    let raw = screen_ocr::capture_primary_screen()?;
-    let data_url = raw.to_png_data_url()?;
+    let (raw, data_url) = tokio::task::spawn_blocking(|| -> Result<_, String> {
+        let raw = screen_ocr::capture_primary_screen()?;
+        let png = raw.to_png_data_url()?;
+        Ok((raw, png))
+    })
+    .await
+    .map_err(|e| format!("截屏线程异常：{e}"))??;
+
     if let Ok(mut guard) = state.last_screen.lock() {
         *guard = Some(raw);
+    }
+    if let Ok(mut guard) = state.last_screen_png.lock() {
+        *guard = Some(data_url.clone());
     }
 
     let snip = ensure_snip_window(&app)?;
@@ -858,13 +874,7 @@ fn start_screenshot_snip(app: tauri::AppHandle, state: State<'_, AppState>) -> R
     let _ = snip.set_always_on_top(true);
     snip.show().map_err(|e| e.to_string())?;
     let _ = snip.set_focus();
-    // Small delay when freshly created so WebView listener is attached before image arrives.
-    let snip_clone = snip.clone();
-    tauri::async_runtime::spawn(async move {
-        let _ = snip_clone.emit("snip:ready", serde_json::json!({ "image": data_url }));
-        tokio::time::sleep(std::time::Duration::from_millis(180)).await;
-        let _ = snip_clone.emit("snip:ready", serde_json::json!({ "image": data_url }));
-    });
+    let _ = snip.emit("snip:ready", serde_json::json!({ "image": data_url }));
     Ok(())
 }
 
@@ -1313,17 +1323,26 @@ pub fn run() {
                 .flatten()
                 .unwrap_or_else(|| DEFAULT_SHORTCUT.to_string());
 
-            match register_quick_shortcut(app.handle(), &shortcut) {
-                Ok(()) => {
-                    if let Ok(mut guard) = state.shortcut_status.lock() {
-                        *guard = (true, None);
+            let mut registered_sc = None;
+            let mut last_sc_err = None;
+            for candidate in [shortcut.as_str(), DEFAULT_SHORTCUT, "Alt+Q"] {
+                match register_quick_shortcut(app.handle(), candidate) {
+                    Ok(()) => {
+                        registered_sc = Some(candidate.to_string());
+                        break;
+                    }
+                    Err(err) => {
+                        last_sc_err = Some(err);
                     }
                 }
-                Err(err) => {
-                    if let Ok(mut guard) = state.shortcut_status.lock() {
-                        *guard = (false, Some(err));
-                    }
+            }
+            if let Some(active_sc) = registered_sc {
+                let _ = state.storage.set_setting("shortcuts.quick_translate", &active_sc);
+                if let Ok(mut guard) = state.shortcut_status.lock() {
+                    *guard = (true, None);
                 }
+            } else if let Ok(mut guard) = state.shortcut_status.lock() {
+                *guard = (false, last_sc_err);
             }
             let initial_provider = state
                 .storage
@@ -1362,31 +1381,20 @@ pub fn run() {
                                         if let Ok(mut g) = st.last_screen.lock() {
                                             *g = Some(raw);
                                         }
-                                    }
-                                    let h2 = handle.clone();
-                                    let _ = handle.run_on_main_thread(move || {
-                                        if let Ok(snip) = ensure_snip_window(&h2) {
-                                            let _ = snip.set_fullscreen(true);
-                                            let _ = snip.set_always_on_top(true);
-                                            let _ = snip.show();
-                                            let _ = snip.set_focus();
-                                            let s2 = snip.clone();
-                                            tauri::async_runtime::spawn(async move {
-                                                let _ = s2.emit(
-                                                    "snip:ready",
-                                                    serde_json::json!({ "image": data_url }),
-                                                );
-                                                tokio::time::sleep(
-                                                    std::time::Duration::from_millis(180),
-                                                )
-                                                .await;
-                                                let _ = s2.emit(
-                                                    "snip:ready",
-                                                    serde_json::json!({ "image": data_url }),
-                                                );
-                                            });
+                                        if let Ok(mut g) = st.last_screen_png.lock() {
+                                            *g = Some(data_url.clone());
                                         }
-                                    });
+                                    }
+                                    if let Ok(snip) = ensure_snip_window(&handle) {
+                                        let _ = snip.set_fullscreen(true);
+                                        let _ = snip.set_always_on_top(true);
+                                        let _ = snip.show();
+                                        let _ = snip.set_focus();
+                                        let _ = snip.emit(
+                                            "snip:ready",
+                                            serde_json::json!({ "image": data_url }),
+                                        );
+                                    }
                                 }
                             }
                         });
@@ -1477,11 +1485,14 @@ pub fn run() {
                                 }
                             }
                             "tray_sub" => {
-                                if let Ok(w) = ensure_subtitle_window(app_handle) {
-                                    let _ = w.show();
-                                    let _ = w.unminimize();
-                                    let _ = w.set_focus();
-                                }
+                                let handle = app_handle.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    if let Ok(w) = ensure_subtitle_window(&handle) {
+                                        let _ = w.show();
+                                        let _ = w.unminimize();
+                                        let _ = w.set_focus();
+                                    }
+                                });
                             }
                             "tray_quit" => {
                                 app_handle.exit(0);
@@ -1550,6 +1561,7 @@ pub fn run() {
             subtitle_hide,
             start_live_interpret,
             stop_live_interpret,
+            get_last_screenshot_png,
             start_screenshot_snip,
             cancel_screenshot_snip,
             complete_screenshot_snip,
