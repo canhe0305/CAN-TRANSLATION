@@ -527,28 +527,7 @@ export function SettingsModal({
                     <button
                       className="cans-btn cans-btn-soft"
                       onClick={async () => {
-                        try {
-                          const st = await saveCloudProvider({
-                            providerId: "openai",
-                            baseUrl: openaiUrl,
-                            modelId: openaiModel,
-                            apiKey: openaiKey || undefined,
-                          });
-                          setOpenaiKey("");
-                          setCloudFeedback(
-                            `OpenAI Compatible 测试：${st.reachable ? "连接成功（可点击右侧切换使用）" : st.detail || "连接失败，请检查 Base URL 与 API Key"}`,
-                          );
-                          await onRefresh();
-                        } catch (e) {
-                          setCloudFeedback(`OpenAI Compatible 保存/测试失败：${String(e)}`);
-                        }
-                      }}
-                    >
-                      保存并测试连接
-                    </button>
-                    <button
-                      className="cans-btn cans-btn-primary"
-                      onClick={async () => {
+                        setCloudFeedback("正在保存并测试连接...");
                         try {
                           const st = await saveCloudProvider({
                             providerId: "openai",
@@ -557,6 +536,22 @@ export function SettingsModal({
                             apiKey: openaiKey.trim() || undefined,
                           });
                           setOpenaiKey("");
+                          setCloudFeedback(
+                            `API 测试：${st.reachable ? "连接成功（可点击右侧立即使用）" : st.detail || "连接失败，请检查 Base URL 与 API Key"}`,
+                          );
+                          void onRefresh();
+                        } catch (e) {
+                          setCloudFeedback(`保存/测试失败：${String(e)}`);
+                        }
+                      }}
+                    >
+                      保存并测试连接
+                    </button>
+                    <button
+                      className="cans-btn cans-btn-primary"
+                      onClick={async () => {
+                        setCloudFeedback("正在保存并切换...");
+                        try {
                           await saveGeneralSettings({
                             defaultProvider: "openai",
                             defaultModel: openaiModel.trim(),
@@ -564,12 +559,19 @@ export function SettingsModal({
                             ollamaUrl,
                             historyEnabled,
                           });
+                          const st = await saveCloudProvider({
+                            providerId: "openai",
+                            baseUrl: openaiUrl.trim(),
+                            modelId: openaiModel.trim(),
+                            apiKey: openaiKey.trim() || undefined,
+                          });
+                          setOpenaiKey("");
                           setCloudFeedback(
                             st.reachable
-                              ? `已保存并切换到 ${openaiModel.trim()}（连接测试通过）`
-                              : `已保存并切换到 ${openaiModel.trim()}，但测试返回：${st.detail || "连接失败"}`,
+                              ? `已切换到 ${openaiModel.trim()}（连接测试通过）`
+                              : `已切换到 ${openaiModel.trim()}，但测试返回：${st.detail || "连接失败"}`,
                           );
-                          await onRefresh();
+                          void onRefresh();
                         } catch (e) {
                           setCloudFeedback(`保存失败：${String(e)}`);
                         }

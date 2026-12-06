@@ -192,14 +192,19 @@ export function MainWindow() {
     setModelId(nextModel);
     setMode(nextMode);
     if (settings) {
-      await saveGeneralSettings({
+      setSettings({
+        ...settings,
+        default_provider: nextProvider,
+        default_model: nextModel,
+        default_mode: nextMode,
+      });
+      void saveGeneralSettings({
         defaultProvider: nextProvider,
         defaultModel: nextModel,
         defaultMode: nextMode,
         ollamaUrl: settings.ollama_url,
         historyEnabled: settings.history_enabled,
       });
-      await refreshState();
     }
   };
 

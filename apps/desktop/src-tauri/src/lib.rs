@@ -403,15 +403,95 @@ fn replace_selection_text(app: tauri::AppHandle, text: String) -> Result<(), Str
 #[tauri::command]
 async fn get_device_and_providers(state: State<'_, AppState>) -> Result<DeviceAndProviders, String> {
     let device = detect_device_capabilities(&state.models_dir);
-    let reg = state.current_registry();
     let mut providers = Vec::new();
-    for id in reg.list_ids() {
-        if let Some(p) = reg.get(&id) {
-            if let Ok(status) = p.check_connection().await {
-                providers.push(status);
-            }
-        }
+
+    // 1. LiteRT-LM: instant local check (<1ms)
+    if let Ok(st) = state.litert.check_connection().await {
+        providers.push(st);
     }
+
+    // 2. Ollama: fast localhost check with strict 250ms timeout so it never stalls when Ollama is off
+    let ollama_url = state
+        .storage
+        .get_setting("ollama.url")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| DEFAULT_OLLAMA_ENDPOINT.to_string());
+    let ollama_status = if let Ok(ol) = OllamaProvider::new(OllamaConfig {
+        endpoint: ollama_url.clone(),
+        ..OllamaConfig::default()
+    }) {
+        match tokio::time::timeout(std::time::Duration::from_millis(250), ol.check_connection()).await
+        {
+            Ok(Ok(st)) => st,
+            _ => ConnectionStatus {
+                provider_id: OLLAMA_PROVIDER_ID.to_string(),
+                kind: can_translate_core::ProviderKind::Ollama,
+                endpoint: ollama_url,
+                reachable: false,
+                version: None,
+                detail: Some("本机未运行 Ollama".to_string()),
+            },
+        }
+    } else {
+        ConnectionStatus {
+            provider_id: OLLAMA_PROVIDER_ID.to_string(),
+            kind: can_translate_core::ProviderKind::Ollama,
+            endpoint: ollama_url,
+            reachable: false,
+            version: None,
+            detail: None,
+        }
+    };
+    providers.push(ollama_status);
+
+    // 3. Cloud APIs: instant local credential check (<1ms); live HTTP probe only runs when user clicks Test!
+    let openai_url = state
+        .storage
+        .get_setting("openai.base_url")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+    let openai_has_key = state
+        .creds
+        .get_api_key("openai")
+        .ok()
+        .flatten()
+        .map(|k| !k.trim().is_empty())
+        .unwrap_or(false);
+    providers.push(ConnectionStatus {
+        provider_id: "openai".to_string(),
+        kind: can_translate_core::ProviderKind::OpenAiCompatible,
+        endpoint: openai_url,
+        reachable: openai_has_key,
+        version: None,
+        detail: Some(if openai_has_key {
+            "已配置 Key".to_string()
+        } else {
+            "未配置 API Key".to_string()
+        }),
+    });
+
+    let anthropic_has_key = state
+        .creds
+        .get_api_key(ANTHROPIC_PROVIDER_ID)
+        .ok()
+        .flatten()
+        .map(|k| !k.trim().is_empty())
+        .unwrap_or(false);
+    providers.push(ConnectionStatus {
+        provider_id: ANTHROPIC_PROVIDER_ID.to_string(),
+        kind: can_translate_core::ProviderKind::Anthropic,
+        endpoint: DEFAULT_ANTHROPIC_ENDPOINT.to_string(),
+        reachable: anthropic_has_key,
+        version: None,
+        detail: Some(if anthropic_has_key {
+            "已配置 Key".to_string()
+        } else {
+            "未配置 API Key".to_string()
+        }),
+    });
+
     Ok(DeviceAndProviders { device, providers })
 }
 
