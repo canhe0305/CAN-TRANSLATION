@@ -6,6 +6,7 @@ node_modules/
 dist/
 apps/desktop/web/dist/
 apps/desktop/src-tauri/target/
+runtime/
 
 # Local databases, logs, and temporary files
 *.db
