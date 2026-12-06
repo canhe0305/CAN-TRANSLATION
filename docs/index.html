@@ -1,0 +1,913 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CAN Translate — 本地优先的跨平台 AI 翻译、截屏原位译与实时同声传译</title>
+  <meta name="description" content="CAN Translate 是一款基于 Rust + Tauri 2 的本地优先跨平台 AI 翻译工具：内置 Gemma 4 E2B GPU 离线推理、微信式原位截屏翻译、单模型实时同声传译、多云端 API 路由以及 CLI / MCP 生态接口。" />
+  <link rel="icon" type="image/png" href="./logo.png" />
+  <style>
+    :root {
+      --bg: #f6f4ec;
+      --surface: #ffffff;
+      --surface-soft: #efece0;
+      --ink: #16181d;
+      --muted: #5a606d;
+      --line: rgba(22, 24, 29, 0.1);
+      --blue: #2548b8;
+      --blue-deep: #1b368f;
+      --red: #dc3522;
+      --lime: #c5d66b;
+      --lime-soft: #e9f0c2;
+      --radius: 18px;
+      --shadow: 0 18px 50px rgba(22, 24, 29, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+      background:
+        radial-gradient(900px 520px at 88% -8%, rgba(37, 72, 184, 0.11), transparent 60%),
+        radial-gradient(760px 480px at 8% 12%, rgba(197, 214, 107, 0.24), transparent 58%),
+        var(--bg);
+      color: var(--ink);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Nav */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(246, 244, 236, 0.84);
+      border-bottom: 1px solid var(--line);
+    }
+    .nav-inner {
+      height: 68px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      font-size: 16px;
+    }
+    .brand img {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      box-shadow: 0 4px 12px rgba(22, 24, 29, 0.12);
+    }
+    .brand-tag {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--lime-soft);
+      color: #46530d;
+      letter-spacing: 0.04em;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      font-size: 14px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .nav-links a:hover { color: var(--ink); }
+    .nav-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 16px;
+      border-radius: 999px;
+      background: var(--ink);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+      transition: transform 0.15s ease, background 0.15s ease;
+    }
+    .nav-cta:hover { background: var(--blue); transform: translateY(-1px); }
+
+    /* Hero */
+    .hero {
+      padding: 72px 0 56px;
+    }
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 44px;
+      align-items: center;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--blue);
+      margin-bottom: 18px;
+    }
+    .eyebrow-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--red);
+    }
+    h1 {
+      margin: 0 0 18px;
+      font-size: clamp(34px, 4.6vw, 54px);
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+      font-weight: 850;
+    }
+    .accent-blue { color: var(--blue); }
+    .hero-sub {
+      font-size: 16.5px;
+      color: var(--muted);
+      margin: 0 0 28px;
+      max-width: 540px;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 13px 22px;
+      border-radius: 12px;
+      font-size: 14.5px;
+      font-weight: 700;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .btn-primary {
+      background: var(--blue);
+      color: #fff;
+      box-shadow: 0 10px 26px rgba(37, 72, 184, 0.28);
+    }
+    .btn-primary:hover { background: var(--blue-deep); transform: translateY(-1px); }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--ink);
+      border-color: var(--line);
+    }
+    .btn-secondary:hover { border-color: var(--ink); transform: translateY(-1px); }
+    .platform-note {
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+    .platform-note span::before {
+      content: "✓ ";
+      color: var(--blue);
+      font-weight: 700;
+    }
+
+    /* Interactive App Preview */
+    .preview-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .preview-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      background: #faf9f5;
+      border-bottom: 1px solid var(--line);
+      gap: 10px;
+    }
+    .preview-dots {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .preview-dots i {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: block;
+    }
+    .preview-tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .preview-tab {
+      border: 1px solid transparent;
+      background: transparent;
+      padding: 5px 11px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .preview-tab.active {
+      background: var(--blue);
+      color: #fff;
+    }
+    .preview-body {
+      padding: 20px;
+      min-height: 292px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .pane-split {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .pane-box {
+      background: #faf9f5;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px;
+      font-size: 13.5px;
+    }
+    .pane-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .pane-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--muted);
+      padding-top: 10px;
+      border-top: 1px dashed var(--line);
+    }
+    .badge-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      background: var(--lime-soft);
+      color: #3f4b0c;
+    }
+    .snip-mock {
+      position: relative;
+      background: linear-gradient(135deg, #1e2433, #2b354d);
+      color: #e5e9f4;
+      border-radius: 12px;
+      padding: 18px;
+      font-size: 13px;
+    }
+    .snip-overlay {
+      margin-top: 10px;
+      background: rgba(255, 255, 255, 0.96);
+      color: var(--ink);
+      border-left: 4px solid var(--red);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-weight: 600;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
+    }
+    .sub-mock {
+      background: #14171f;
+      color: #fff;
+      border-radius: 12px;
+      padding: 16px 18px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .sub-en { font-size: 13px; color: #aeb6c7; margin-bottom: 6px; }
+    .sub-zh { font-size: 16.5px; font-weight: 700; color: #f6f4ec; }
+    .cli-mock {
+      background: #14171f;
+      color: #e4e8f0;
+      border-radius: 12px;
+      padding: 15px 16px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.2px;
+      overflow-x: auto;
+      line-height: 1.7;
+    }
+    .cli-mock .kw { color: #c5d66b; }
+    .cli-mock .str { color: #93c5fd; }
+
+    /* Metrics Strip */
+    .metrics {
+      padding: 16px 0 40px;
+    }
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+    }
+    .metric {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 20px;
+    }
+    .metric-val {
+      font-size: 28px;
+      font-weight: 850;
+      letter-spacing: -0.02em;
+      color: var(--blue);
+      line-height: 1.15;
+    }
+    .metric-label {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+
+    /* Sections */
+    section.block {
+      padding: 56px 0;
+    }
+    .section-head {
+      max-width: 680px;
+      margin-bottom: 32px;
+    }
+    .section-kicker {
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--red);
+      margin-bottom: 8px;
+    }
+    h2 {
+      margin: 0 0 10px;
+      font-size: clamp(26px, 3.2vw, 36px);
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+    .section-desc {
+      margin: 0;
+      color: var(--muted);
+      font-size: 15.5px;
+    }
+
+    /* Bento Grid */
+    .bento {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 18px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 26px;
+      transition: transform 0.18s ease, box-shadow 0.18s ease;
+    }
+    .card:hover {
+      transform: translateY(-2px);
+      box-shadow: var(--shadow);
+    }
+    .span-7 { grid-column: span 7; }
+    .span-5 { grid-column: span 5; }
+    .span-6 { grid-column: span 6; }
+    .span-4 { grid-column: span 4; }
+    .card-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      margin-bottom: 14px;
+      background: var(--surface-soft);
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 19px;
+      font-weight: 800;
+    }
+    .card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14.5px;
+    }
+    .card-tags {
+      margin-top: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+    .tag {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      color: var(--ink);
+    }
+
+    /* Providers Wall */
+    .provider-wall {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 20px;
+    }
+    .provider-chip {
+      padding: 10px 16px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      font-size: 14px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .provider-chip .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--blue);
+    }
+    .provider-chip.local .dot { background: #16a34a; }
+
+    /* Ecosystem Dark Banner */
+    .eco-box {
+      background: #14171f;
+      color: #f6f4ec;
+      border-radius: 24px;
+      padding: 36px;
+      display: grid;
+      grid-template-columns: 1fr 1.1fr;
+      gap: 32px;
+      align-items: center;
+    }
+    .eco-box h2 { color: #fff; }
+    .eco-box p { color: #b4bccb; }
+    .eco-apps {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 18px;
+    }
+    .eco-app {
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .eco-app.current {
+      background: var(--blue);
+      border-color: var(--blue);
+      color: #fff;
+    }
+    .code-panel {
+      background: #0c0e14;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 14px;
+      padding: 18px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.75;
+      color: #e4e8f0;
+      overflow-x: auto;
+    }
+    .code-panel .cmt { color: #7e889b; }
+    .code-panel .cmd { color: #c5d66b; }
+
+    /* Download Matrix */
+    .dl-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+    }
+    .dl-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 26px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
+    }
+    .dl-card.featured {
+      border: 2px solid var(--blue);
+      box-shadow: 0 14px 36px rgba(37, 72, 184, 0.12);
+    }
+    .dl-title {
+      font-size: 18px;
+      font-weight: 800;
+      margin: 0 0 6px;
+    }
+    .dl-sub {
+      font-size: 13.5px;
+      color: var(--muted);
+      margin: 0;
+    }
+    .dl-list {
+      margin: 12px 0 0;
+      padding-left: 18px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
+    footer {
+      border-top: 1px solid var(--line);
+      padding: 32px 0 48px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    @media (max-width: 900px) {
+      .hero-grid, .eco-box, .dl-grid { grid-template-columns: 1fr; }
+      .metrics-grid { grid-template-columns: repeat(2, 1fr); }
+      .span-7, .span-5, .span-6, .span-4 { grid-column: span 12; }
+      .nav-links { display: none; }
+      .pane-split { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#">
+        <img src="./logo.png" alt="CAN Translate Logo" />
+        <span>CAN TRANSLATE</span>
+        <span class="brand-tag">v0.1</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">核心能力</a>
+        <a href="#engines">引擎与隐私</a>
+        <a href="#ecosystem">CAN 生态 &amp; MCP</a>
+        <a href="#download">下载</a>
+      </nav>
+      <a class="nav-cta" href="https://github.com/canhe0305/CAN-TRANSLATION/releases" target="_blank" rel="noreferrer">
+        GitHub Releases →
+      </a>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">
+            <span class="eyebrow-dot"></span>
+            Rust + Tauri 2 · Local-First AI Translator
+          </div>
+          <h1>
+            Anything you read,<br />
+            <span class="accent-blue">in your language.</span>
+          </h1>
+          <p class="hero-sub">
+            CAN Translate 是本地优先的跨平台 AI 翻译工具：内置 <strong>Gemma 4 E2B</strong> GPU 离线引擎，一个软件搞定<strong>双栏精译、微信式原位截屏翻译、实时同声传译</strong>，并原生支持多云端 API 与 <strong>CLI / MCP</strong> 生态调用。
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#download">免费下载桌面版</a>
+            <a class="btn btn-secondary" href="https://github.com/canhe0305/CAN-TRANSLATION" target="_blank" rel="noreferrer">查看 GitHub 源码</a>
+          </div>
+          <div class="platform-note">
+            <span>Windows 安装版 &amp; 绿色便携版</span>
+            <span>macOS Apple Silicon / Intel</span>
+            <span>开源可审计 · 零遥测</span>
+          </div>
+        </div>
+
+        <!-- Interactive Showcase Card -->
+        <div class="preview-card">
+          <div class="preview-bar">
+            <div class="preview-dots">
+              <i style="background:#dc3522"></i>
+              <i style="background:#c5d66b"></i>
+              <i style="background:#2548b8"></i>
+            </div>
+            <div class="preview-tabs" role="tablist">
+              <button class="preview-tab active" data-tab="text">双栏翻译</button>
+              <button class="preview-tab" data-tab="snip">截屏原位译</button>
+              <button class="preview-tab" data-tab="live">同声传译</button>
+              <button class="preview-tab" data-tab="cli">CLI / MCP</button>
+            </div>
+          </div>
+
+          <div class="preview-body" id="preview-content"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Metrics -->
+    <section class="metrics">
+      <div class="container metrics-grid">
+        <div class="metric">
+          <div class="metric-val">~320 ms</div>
+          <div class="metric-label">本地 GPU 热翻译延迟（RTX 4080 实测）</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">1 个模型</div>
+          <div class="metric-label">Gemma 4 E2B 同时驱动文本翻译 + 语音同传</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">0 明文</div>
+          <div class="metric-label">API Key 仅存系统加密凭据库，绝不落盘</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">Win &amp; Mac</div>
+          <div class="metric-label">安装包自动内嵌 LiteRT-LM 推理引擎</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bento Features -->
+    <section class="block" id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Core Capabilities</div>
+          <h2>为高频阅读、开会与写代码设计的极速交互</h2>
+          <p class="section-desc">借鉴桌面效率工具的最佳交互，去掉一切多余弹窗与等待，让翻译像系统原生功能一样顺手。</p>
+        </div>
+
+        <div class="bento">
+          <article class="card span-7">
+            <div class="card-icon">⚡</div>
+            <h3>纯离线本地 GPU 推理（LiteRT-LM C ABI）</h3>
+            <p>内置 Rust FFI 直连 Google LiteRT-LM 推理引擎，启动后台自动预热显存，配合 256 条 LRU 0ms 瞬时缓存与占位符保护（代码、LaTeX、URL 不乱译），断网、内网、敏感文档都能放心翻。</p>
+            <div class="card-tags">
+              <span class="tag">Gemma 4 E2B (默认)</span>
+              <span class="tag">Gemma 4 E4B (可选)</span>
+              <span class="tag">学术 / 技术 / 信达雅 5 种风格</span>
+            </div>
+          </article>
+
+          <article class="card span-5">
+            <div class="card-icon">📷</div>
+            <h3>微信式原位截屏翻译</h3>
+            <p>按下 <code>Ctrl+Alt+S</code> 框选屏幕任意区域，原生 WinRT 离线 OCR 秒级提取文字坐标，直接在原图文字位置覆盖译文，不弹大窗口打断阅读流。</p>
+            <div class="card-tags">
+              <span class="tag">原位覆盖</span>
+              <span class="tag">离线 OCR</span>
+              <span class="tag">Windows 原生</span>
+            </div>
+          </article>
+
+          <article class="card span-5">
+            <div class="card-icon">🎙️</div>
+            <h3>单模型实时同声传译</h3>
+            <p>不外挂第二个语音识别模型！直接利用 Gemma 4 E2B 原生音频能力，支持系统内录（WASAPI Loopback）与麦克风采集，悬浮双语字幕条实时滚动，适合外语会议与公开课。</p>
+            <div class="card-tags">
+              <span class="tag">系统内录 + 麦克风</span>
+              <span class="tag">双语 / 纯中文切换</span>
+              <span class="tag">可调字号</span>
+            </div>
+          </article>
+
+          <article class="card span-7">
+            <div class="card-icon">🪟</div>
+            <h3>悬浮伴侣模式 &amp; 绿色便携</h3>
+            <p>支持类似 Gemini Desktop / Bob 的轻量悬浮条：全局快捷键一键呼出、失焦自动收起、支持置顶与 <code>Quick ↔ Main</code> 无损交接；Windows 版支持同级目录放 <code>portable</code> 文件即切入真·便携模式，数据全留本地 <code>data/</code>。</p>
+            <div class="card-tags">
+              <span class="tag">全局快捷键</span>
+              <span class="tag">托盘常驻不重载模型</span>
+              <span class="tag">Windows Portable</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Engines & Privacy -->
+    <section class="block" id="engines">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">BYOK &amp; Privacy First</div>
+          <h2>本地模型为主，云端 API 随切随用</h2>
+          <p class="section-desc">内置严格「先连通验证、再保存」机制——填错 Key 或连不通绝不会保存为幽灵配置；所有密钥仅写入 Windows 凭据管理器 / macOS 钥匙串。</p>
+        </div>
+
+        <div class="provider-wall">
+          <div class="provider-chip local"><span class="dot"></span>LiteRT-LM (本地 GPU)</div>
+          <div class="provider-chip local"><span class="dot"></span>Ollama (本地服务)</div>
+          <div class="provider-chip"><span class="dot"></span>DeepSeek</div>
+          <div class="provider-chip"><span class="dot"></span>智谱 GLM / GLM Coding</div>
+          <div class="provider-chip"><span class="dot"></span>OpenAI</div>
+          <div class="provider-chip"><span class="dot"></span>OpenRouter</div>
+          <div class="provider-chip"><span class="dot"></span>Anthropic Claude</div>
+          <div class="provider-chip"><span class="dot"></span>任意 OpenAI 兼容端点</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CAN Ecosystem & MCP -->
+    <section class="block" id="ecosystem">
+      <div class="container">
+        <div class="eco-box">
+          <div>
+            <div class="section-kicker" style="color:var(--lime)">CAN Suite &amp; Agent Native</div>
+            <h2>不仅给人类用，更为 AI Agent 与 CAN 生态而生</h2>
+            <p>内置 <code>cantranslate</code> 命令行（统一 <code>--json</code> 信封与标准输入管道）及标准 <code>MCP stdio</code> 服务，根目录自带 <code>AGENTS.md</code> 与 <code>can-manifest.json</code>，让其他 Agent 30 秒完成发现与调用。</p>
+            <div class="eco-apps">
+              <span class="eco-app">CAN PDF</span>
+              <span class="eco-app current">CAN Translate</span>
+              <span class="eco-app">CAN Word</span>
+            </div>
+          </div>
+          <div class="code-panel">
+            <div><span class="cmt"># 1. 与 CAN PDF 管道联调（学术模式直译论文）</span></div>
+            <div><span class="cmd">canpdf</span> text paper.pdf --pages 1-2 | <span class="cmd">cantranslate</span> translate --to zh-CN --mode academic</div>
+            <br />
+            <div><span class="cmt"># 2. 统一 JSON 信封调用（CLI / 脚本集成）</span></div>
+            <div><span class="cmd">cantranslate</span> --json translate --to zh-CN --mode technical "Zero-copy IPC pipeline"</div>
+            <br />
+            <div><span class="cmt"># 3. 启动 MCP stdio 服务（JSON-RPC 2.0 / 2024-11-05）</span></div>
+            <div><span class="cmd">cantranslate</span> mcp</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download -->
+    <section class="block" id="download">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Download</div>
+          <h2>选择适合你的版本，开箱即用</h2>
+          <p class="section-desc">只用云端 API 时装完 ~32 MB 即可直接运行；需要离线翻译与同声传译时，可在软件「设置 → 模型」一键下载 Gemma 4 E2B。</p>
+        </div>
+
+        <div class="dl-grid">
+          <div class="dl-card featured">
+            <div>
+              <h3 class="dl-title">Windows 安装版</h3>
+              <p class="dl-sub">标准安装向导（NSIS <code>.exe</code> / <code>.msi</code>），自动创建快捷方式与卸载入口。</p>
+              <ul class="dl-list">
+                <li>内置 LiteRT-LM GPU 推理引擎</li>
+                <li>完整支持原位截屏翻译 &amp; 同声传译</li>
+                <li>Windows 10 / 11 (x64)</li>
+              </ul>
+            </div>
+            <a class="btn btn-primary" href="https://github.com/canhe0305/CAN-TRANSLATION/releases" target="_blank" rel="noreferrer">下载 Windows 安装版</a>
+          </div>
+
+          <div class="dl-card">
+            <div>
+              <h3 class="dl-title">Windows 绿色便携版</h3>
+              <p class="dl-sub">解压即用（<code>-portable.zip</code>），自带 <code>portable</code> 标记，全部数据留在同级 <code>data/</code>。</p>
+              <ul class="dl-list">
+                <li>不写系统 AppData，U 盘随身带走</li>
+                <li>内置主程序 + <code>cantranslate</code> CLI + GPU 引擎</li>
+                <li>适合多机办公与极客用户</li>
+              </ul>
+            </div>
+            <a class="btn btn-secondary" href="https://github.com/canhe0305/CAN-TRANSLATION/releases" target="_blank" rel="noreferrer">下载 Windows 便携版</a>
+          </div>
+
+          <div class="dl-card">
+            <div>
+              <h3 class="dl-title">macOS 安装版</h3>
+              <p class="dl-sub">原生 <code>.dmg</code> 镜像，拖入 Applications 即可使用，密钥存入系统钥匙串。</p>
+              <ul class="dl-list">
+                <li>Apple Silicon (<code>aarch64.dmg</code>) 内置 Metal 推理引擎</li>
+                <li>Intel (<code>x64.dmg</code>) 支持 Ollama 与云端 API</li>
+                <li>附带原生 <code>cantranslate</code> CLI / MCP</li>
+              </ul>
+            </div>
+            <a class="btn btn-secondary" href="https://github.com/canhe0305/CAN-TRANSLATION/releases" target="_blank" rel="noreferrer">下载 macOS .dmg</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <img src="./logo.png" alt="CAN Translate" style="width:22px;height:22px;border-radius:6px;" />
+        <strong>CAN Translate</strong> · Part of the CAN Suite Ecosystem
+      </div>
+      <div style="display:flex;gap:18px;">
+        <a href="https://github.com/canhe0305/CAN-TRANSLATION" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/canhe0305/CAN-TRANSLATION/blob/main/AGENTS.md" target="_blank" rel="noreferrer">AGENTS.md</a>
+        <a href="https://github.com/canhe0305/CAN-TRANSLATION/releases" target="_blank" rel="noreferrer">Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const PANES = {
+      text: `
+        <div class="pane-split">
+          <div class="pane-box">
+            <div class="pane-label"><span>原文 · English</span><span>技术模式</span></div>
+            <div>Zero-copy IPC pipeline keeps latency under 320ms while preserving <code>&lt;code&gt;</code> tokens and inline LaTeX formulas.</div>
+          </div>
+          <div class="pane-box" style="background:#fff;border-color:rgba(37,72,184,0.28)">
+            <div class="pane-label"><span style="color:#2548b8">译文 · 简体中文</span><span>Gemma 4 E2B</span></div>
+            <div>零拷贝 IPC 管道可将延迟控制在 320ms 以内，同时完整保留 <code>&lt;code&gt;</code> 标记与行内 LaTeX 公式。</div>
+          </div>
+        </div>
+        <div class="pane-meta">
+          <span class="badge-pill">● 本地 GPU 已就绪 · 320 ms</span>
+          <span>不消耗任何云端 Token</span>
+        </div>
+      `,
+      snip: `
+        <div class="snip-mock">
+          <div style="opacity:.72;font-size:11.5px;margin-bottom:6px">Ctrl+Alt+S 框选区域 · WinRT 离线 OCR 坐标对齐</div>
+          <div style="opacity:.55;text-decoration:line-through">Model weights are compiled into GPU shaders on first run for instant subsequent inference.</div>
+          <div class="snip-overlay">模型权重在首次运行时编译为 GPU 着色器，后续推理即可实现毫秒级响应。</div>
+        </div>
+        <div class="pane-meta">
+          <span class="badge-pill">📷 原位覆盖译文 · 无需弹窗切换</span>
+          <span>一键复制 / 钉在屏幕上</span>
+        </div>
+      `,
+      live: `
+        <div class="sub-mock">
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:#c5d66b;margin-bottom:10px">
+            <span>● REC · 系统声音内录 (WASAPI Loopback)</span>
+            <span>A- / A+ · 双语模式</span>
+          </div>
+          <div class="sub-en">We designed the runtime so both text translation and live interpretation share one local model.</div>
+          <div class="sub-zh">我们设计的这套运行时，让文本翻译和实时同声传译共用同一个本地模型。</div>
+        </div>
+        <div class="pane-meta">
+          <span class="badge-pill">🎙️ 单模型纯离线同传</span>
+          <span>低延迟逐句流式上屏</span>
+        </div>
+      `,
+      cli: `
+        <div class="cli-mock">
+          <div><span class="kw">$</span> canpdf text paper.pdf --pages 1 | cantranslate --json translate --to zh-CN</div>
+          <div style="margin-top:8px;color:#aeb6c7">{</div>
+          <div style="padding-left:14px"><span class="str">"ok"</span>: true,</div>
+          <div style="padding-left:14px"><span class="str">"command"</span>: <span class="str">"translate"</span>,</div>
+          <div style="padding-left:14px"><span class="str">"data"</span>: { <span class="str">"latency_ms"</span>: 318, <span class="str">"provider"</span>: <span class="str">"litert"</span> }</div>
+          <div style="color:#aeb6c7">}</div>
+        </div>
+        <div class="pane-meta">
+          <span class="badge-pill">🤖 MCP 2024-11-05 · 4 个原生工具</span>
+          <span>CAN PDF / Word 无缝串联</span>
+        </div>
+      `
+    };
+
+    const container = document.getElementById("preview-content");
+    const tabs = document.querySelectorAll(".preview-tab");
+    function render(key) {
+      container.innerHTML = PANES[key] || PANES.text;
+      tabs.forEach((t) => t.classList.toggle("active", t.dataset.tab === key));
+    }
+    tabs.forEach((t) => t.addEventListener("click", () => render(t.dataset.tab)));
+    render("text");
+  </script>
+</body>
+</html>
