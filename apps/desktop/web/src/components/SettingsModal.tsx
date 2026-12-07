@@ -143,6 +143,10 @@ export function SettingsModal({
     setTab(initialTab);
     setShortcutMsg("");
     setCloudFeedback("");
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
     void reloadModels();
     void reloadHistory(historyQuery);
     void reloadCloudProfiles();
@@ -154,7 +158,7 @@ export function SettingsModal({
       setHistoryEnabled(settings.history_enabled);
       setShortcut(settings.shortcut);
     }
-  }, [open, initialTab, settings]);
+  }, [open, settings]);
 
   if (!open) return null;
 
@@ -178,7 +182,7 @@ export function SettingsModal({
             alignItems: "center",
           }}
         >
-          <strong>设置 · CAN Translate</strong>
+          <strong>设置 · CAN TRANSLATE</strong>
           <button className="cans-icon-btn" onClick={onClose}>
             关闭
           </button>
@@ -293,11 +297,30 @@ export function SettingsModal({
             {tab === "models" && (
               <>
                 <div className="cans-card">
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>本机硬件与引擎状态</div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>本机硬件与引擎状态</div>
+                    <button
+                      className="cans-btn cans-btn-soft"
+                      style={{ padding: "4px 10px", fontSize: 12 }}
+                      onClick={async () => {
+                        await reloadModels();
+                        await onRefresh();
+                        setDlMsg("已重新扫描本地模型目录");
+                      }}
+                    >
+                      刷新模型
+                    </button>
+                  </div>
                   <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
                     {device
                       ? `${device.os}/${device.arch} · 内存约 ${ramGb} GB (${device.memory_tier === "entry8_gb" ? "8GB 轻量档" : "16GB+ 完整档"}) · 可用磁盘约 ${freeGb} GB`
                       : "正在检测设备信息..."}
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--p-cans-muted)" }}>
+                    手动放入 <code>.litertlm</code> 目录：
+                    {typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent)
+                      ? " ~/Library/Application Support/app.can.translate/models/"
+                      : " %APPDATA%\\app.can.translate\\models\\"}
                   </div>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                     {providers
@@ -932,7 +955,11 @@ export function SettingsModal({
                           args: ["mcp"],
                         },
                         canpdf: {
-                          command: "<path-to-canpdf>/canpdf.exe",
+                          command:
+                            typeof navigator !== "undefined" &&
+                            /Mac/i.test(navigator.platform || navigator.userAgent)
+                              ? "/Applications/CAN PDF.app/Contents/MacOS/canpdf"
+                              : "<path-to-canpdf>/canpdf.exe",
                           args: ["mcp"],
                         },
                       },
@@ -952,7 +979,11 @@ export function SettingsModal({
                               args: ["mcp"],
                             },
                             canpdf: {
-                              command: "<path-to-canpdf>/canpdf.exe",
+                              command:
+                                typeof navigator !== "undefined" &&
+                                /Mac/i.test(navigator.platform || navigator.userAgent)
+                                  ? "/Applications/CAN PDF.app/Contents/MacOS/canpdf"
+                                  : "<path-to-canpdf>/canpdf.exe",
                               args: ["mcp"],
                             },
                           },
@@ -1012,7 +1043,7 @@ export function SettingsModal({
 
             {tab === "about" && (
               <div className="cans-card">
-                <strong style={{ fontSize: 15 }}>CAN Translate v0.1.0</strong>
+                <strong style={{ fontSize: 15 }}>CAN TRANSLATE v0.1.2</strong>
                 <div style={{ fontSize: 13, color: "var(--p-cans-muted)" }}>
                   Anything you read, in your language.
                 </div>

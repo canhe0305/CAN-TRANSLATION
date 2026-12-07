@@ -69,9 +69,12 @@ pub async fn download_model_with_progress(
 
         let dest = models_dir.join(&model_id);
         let part = models_dir.join(format!("{model_id}.part"));
-        let existing_len = part.metadata().map(|m| m.len()).unwrap_or(0);
 
-        let client = match reqwest::Client::builder().build() {
+        let client = match reqwest::Client::builder()
+            .user_agent("CAN-Translate/0.1.0")
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .build()
+        {
             Ok(c) => c,
             Err(e) => {
                 let _ = tx
@@ -84,140 +87,207 @@ pub async fn download_model_with_progress(
             }
         };
 
-        let mut req = client.get(&url);
-        if existing_len > 0 {
-            req = req.header("Range", format!("bytes={existing_len}-"));
-        }
-
-        let resp = tokio::select! {
-            _ = cancel_token.cancelled() => {
-                let _ = tx.send(DownloadEvent::Cancelled { model_id, partial_bytes: existing_len }).await;
-                return;
-            }
-            r = req.send() => r,
-        };
-
-        let resp = match resp {
-            Ok(r) => r,
-            Err(e) => {
-                let _ = tx
-                    .send(DownloadEvent::Failed {
-                        model_id,
-                        error: format!("下载连接失败：{e}"),
-                    })
-                    .await;
-                return;
-            }
-        };
-
-        if !resp.status().is_success() {
-            let _ = tx
-                .send(DownloadEvent::Failed {
-                    model_id,
-                    error: format!("下载失败：HTTP {}", resp.status().as_u16()),
-                })
-                .await;
-            return;
-        }
-
-        let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-        let base_offset = if is_partial { existing_len } else { 0 };
-        let total_bytes = resp.content_length().map(|len| base_offset + len);
-
-        let _ = tx
-            .send(DownloadEvent::Started {
-                model_id: model_id.clone(),
-                total_bytes,
-            })
-            .await;
-
-        let mut file = match tokio::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(is_partial)
-            .truncate(!is_partial)
-            .open(&part)
-            .await
-        {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = tx
-                    .send(DownloadEvent::Failed {
-                        model_id,
-                        error: format!("无法写入临时文件：{e}"),
-                    })
-                    .await;
-                return;
-            }
-        };
-
-        let mut downloaded = base_offset;
-        let mut last_reported = downloaded;
-        let mut stream = resp.bytes_stream();
+        const MAX_RETRIES: u32 = 6;
+        let mut attempt: u32 = 0;
+        let mut started_sent = false;
+        let mut downloaded: u64;
 
         loop {
-            let next = tokio::select! {
+            let existing_len = part.metadata().map(|m| m.len()).unwrap_or(0);
+            let mut req = client.get(&url);
+            if existing_len > 0 {
+                req = req.header("Range", format!("bytes={existing_len}-"));
+            }
+
+            let resp = tokio::select! {
                 _ = cancel_token.cancelled() => {
-                    let _ = file.flush().await;
-                    let _ = tx.send(DownloadEvent::Cancelled { model_id, partial_bytes: downloaded }).await;
+                    let _ = tx.send(DownloadEvent::Cancelled { model_id, partial_bytes: existing_len }).await;
                     return;
                 }
-                chunk = stream.next() => chunk,
+                r = req.send() => r,
             };
 
-            let Some(chunk_res) = next else {
-                break;
-            };
-
-            let bytes = match chunk_res {
-                Ok(b) => b,
+            let resp = match resp {
+                Ok(r) => r,
                 Err(e) => {
+                    attempt += 1;
+                    if attempt <= MAX_RETRIES {
+                        tokio::time::sleep(std::time::Duration::from_secs(1 << attempt.min(4))).await;
+                        continue;
+                    }
                     let _ = tx
                         .send(DownloadEvent::Failed {
                             model_id,
-                            error: format!("下载流中断：{e}"),
+                            error: format!("下载连接失败：{e}"),
                         })
                         .await;
                     return;
                 }
             };
 
-            if let Err(e) = file.write_all(&bytes).await {
+            if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && existing_len > 0 {
+                let _ = tokio::fs::remove_file(&part).await;
+                attempt += 1;
+                if attempt <= MAX_RETRIES {
+                    continue;
+                }
+            }
+
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                if matches!(status, 408 | 429 | 500 | 502 | 503 | 504) && attempt < MAX_RETRIES {
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_secs(1 << attempt.min(4))).await;
+                    continue;
+                }
                 let _ = tx
                     .send(DownloadEvent::Failed {
                         model_id,
-                        error: format!("写入磁盘失败：{e}"),
+                        error: format!("下载失败：HTTP {status}"),
                     })
                     .await;
                 return;
             }
 
-            downloaded += bytes.len() as u64;
-            if downloaded.saturating_sub(last_reported) >= 512 * 1024 {
-                last_reported = downloaded;
-                let percent = total_bytes
-                    .filter(|&t| t > 0)
-                    .map(|t| (downloaded as f32 / t as f32) * 100.0);
+            if let Some(ct) = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+            {
+                if ct.to_ascii_lowercase().starts_with("text/html") {
+                    let _ = tx
+                        .send(DownloadEvent::Failed {
+                            model_id,
+                            error: "镜像返回了 HTML 页面而非模型文件，请检查镜像源或网络".to_string(),
+                        })
+                        .await;
+                    return;
+                }
+            }
+
+            let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+            let base_offset = if is_partial { existing_len } else { 0 };
+            let total_bytes = resp.content_length().map(|len| base_offset + len);
+
+            if !started_sent {
+                started_sent = true;
                 let _ = tx
-                    .send(DownloadEvent::Progress {
-                        downloaded_bytes: downloaded,
+                    .send(DownloadEvent::Started {
+                        model_id: model_id.clone(),
                         total_bytes,
-                        percent,
                     })
                     .await;
             }
-        }
 
-        if let Err(e) = file.flush().await {
-            let _ = tx
-                .send(DownloadEvent::Failed {
-                    model_id,
-                    error: format!("刷盘失败：{e}"),
-                })
-                .await;
-            return;
+            let mut file = match tokio::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .append(is_partial)
+                .truncate(!is_partial)
+                .open(&part)
+                .await
+            {
+                Ok(f) => f,
+                Err(e) => {
+                    let _ = tx
+                        .send(DownloadEvent::Failed {
+                            model_id,
+                            error: format!("无法写入临时文件：{e}"),
+                        })
+                        .await;
+                    return;
+                }
+            };
+
+            downloaded = base_offset;
+            let mut last_reported = downloaded;
+            let mut stream = resp.bytes_stream();
+            let mut stream_err: Option<String> = None;
+
+            loop {
+                let next = tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        let _ = file.flush().await;
+                        let _ = tx.send(DownloadEvent::Cancelled { model_id, partial_bytes: downloaded }).await;
+                        return;
+                    }
+                    chunk = tokio::time::timeout(std::time::Duration::from_secs(45), stream.next()) => {
+                        match chunk {
+                            Ok(c) => c,
+                            Err(_) => {
+                                stream_err = Some("下载流超时中断".to_string());
+                                break;
+                            }
+                        }
+                    }
+                };
+
+                let Some(chunk_res) = next else {
+                    break;
+                };
+
+                let bytes = match chunk_res {
+                    Ok(b) => b,
+                    Err(e) => {
+                        stream_err = Some(format!("下载流中断：{e}"));
+                        break;
+                    }
+                };
+
+                if let Err(e) = file.write_all(&bytes).await {
+                    let _ = tx
+                        .send(DownloadEvent::Failed {
+                            model_id,
+                            error: format!("写入磁盘失败：{e}"),
+                        })
+                        .await;
+                    return;
+                }
+
+                downloaded += bytes.len() as u64;
+                if downloaded.saturating_sub(last_reported) >= 512 * 1024 {
+                    last_reported = downloaded;
+                    let percent = total_bytes
+                        .filter(|&t| t > 0)
+                        .map(|t| (downloaded as f32 / t as f32) * 100.0);
+                    let _ = tx
+                        .send(DownloadEvent::Progress {
+                            downloaded_bytes: downloaded,
+                            total_bytes,
+                            percent,
+                        })
+                        .await;
+                }
+            }
+
+            if let Err(e) = file.flush().await {
+                let _ = tx
+                    .send(DownloadEvent::Failed {
+                        model_id,
+                        error: format!("刷盘失败：{e}"),
+                    })
+                    .await;
+                return;
+            }
+            drop(file);
+
+            if let Some(err_msg) = stream_err {
+                attempt += 1;
+                if attempt <= MAX_RETRIES {
+                    tokio::time::sleep(std::time::Duration::from_secs(1 << attempt.min(4))).await;
+                    continue;
+                }
+                let _ = tx
+                    .send(DownloadEvent::Failed {
+                        model_id,
+                        error: err_msg,
+                    })
+                    .await;
+                return;
+            }
+
+            break;
         }
-        drop(file);
 
         if let Err(e) = tokio::fs::rename(&part, &dest).await {
             let _ = tx

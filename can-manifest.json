@@ -1,8 +1,8 @@
 {
   "$schema": "https://can-suite.dev/schemas/can-manifest.v1.json",
   "id": "can-translate",
-  "name": "CAN Translate",
-  "version": "0.1.0",
+  "name": "CAN TRANSLATE",
+  "version": "0.1.2",
   "suite": "CAN",
   "role": "translation-engine",
   "tagline": "Anything you read, in your language.",
@@ -30,6 +30,16 @@
   "cli": {
     "binary": "cantranslate",
     "json_flag": "--json",
+    "discovery_paths": {
+      "macos": [
+        "cantranslate",
+        "/Applications/CAN TRANSLATE.app/Contents/MacOS/cantranslate"
+      ],
+      "windows": [
+        "cantranslate.exe",
+        "%LOCALAPPDATA%\\CAN TRANSLATE\\cantranslate.exe"
+      ]
+    },
     "envelope_schema": {
       "ok": "boolean",
       "command": "string",
@@ -86,8 +96,8 @@
       "desktop": true,
       "installer_dmg": true,
       "portable": false,
-      "screenshot_ocr": "planned-v0.2",
-      "live_audio_loopback": "planned-v0.2"
+      "screenshot_ocr": true,
+      "live_audio_loopback": true
     }
   }
 }

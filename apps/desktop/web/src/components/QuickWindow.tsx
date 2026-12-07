@@ -114,6 +114,8 @@ export function QuickWindow() {
         gap: 10,
         background: "var(--p-cans-paper)",
         border: "1px solid var(--p-cans-border)",
+        borderRadius: 12,
+        overflow: "hidden",
       }}
     >
       {/* Gemini-style companion header (draggable) */}
@@ -128,7 +130,7 @@ export function QuickWindow() {
           WebkitAppRegion: "drag",
         } as React.CSSProperties}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, pointerEvents: "none" }}>
           <strong style={{ fontSize: 13, letterSpacing: -0.3 }}>CAN</strong>
           <span className="cans-pill" style={{ fontSize: 11, padding: "2px 8px" }}>
             {captureMode === "selection"
@@ -168,10 +170,20 @@ export function QuickWindow() {
           <button
             className="cans-icon-btn"
             style={{ padding: "4px 8px", fontSize: 12 }}
-            title="截屏翻译 (Ctrl+Alt+S)"
+            title={
+              typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent)
+                ? "截屏翻译 (⌘⇧S)"
+                : "截屏翻译 (Ctrl+Alt+S)"
+            }
             onClick={() => void startScreenshotSnip()}
           >
-            📷
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 8V6a2 2 0 0 1 2-2h2" />
+              <path d="M16 4h2a2 2 0 0 1 2 2v2" />
+              <path d="M20 16v2a2 2 0 0 1-2 2h-2" />
+              <path d="M8 20H6a2 2 0 0 1-2-2v-2" />
+              <rect x="8" y="9" width="8" height="6" rx="1" />
+            </svg>
           </button>
 
           <button
@@ -180,7 +192,11 @@ export function QuickWindow() {
             title="打开同声传译字幕条"
             onClick={() => void openSubtitleWindow()}
           >
-            🎙️
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="9" y="2" width="6" height="11" rx="3" />
+              <path d="M5 10a7 7 0 0 0 14 0" />
+              <line x1="12" y1="17" x2="12" y2="21" />
+            </svg>
           </button>
 
           <button

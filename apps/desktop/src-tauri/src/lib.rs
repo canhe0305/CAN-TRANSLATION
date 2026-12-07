@@ -1118,6 +1118,7 @@ fn ensure_subtitle_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow
     .inner_size(760.0, 230.0)
     .min_inner_size(460.0, 160.0)
     .decorations(false)
+    .transparent(true)
     .always_on_top(true)
     .build()
     .map_err(|e| format!("创建同声传译窗口失败：{e}"))
@@ -1804,7 +1805,7 @@ fn resolve_app_data_dir(default_dir: PathBuf) -> PathBuf {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let default_data_dir = app
@@ -1913,6 +1914,26 @@ pub fn run() {
                 });
             }
 
+            // Build main window with platform-appropriate chrome:
+            // macOS uses native Overlay titlebar (traffic lights + rounded corners + hairline border),
+            // while Windows/Linux uses frameless custom titlebar.
+            let main_builder = WebviewWindowBuilder::new(
+                app,
+                "main",
+                WebviewUrl::App("index.html".into()),
+            )
+            .title("CAN TRANSLATE")
+            .inner_size(1080.0, 720.0)
+            .min_inner_size(760.0, 540.0);
+            #[cfg(target_os = "macos")]
+            let main_builder = main_builder
+                .decorations(true)
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true);
+            #[cfg(not(target_os = "macos"))]
+            let main_builder = main_builder.decorations(false);
+            let _ = main_builder.build();
+
             // Hide main window to tray instead of killing the warmed GPU model on close button.
             if let Some(main_win) = app.get_webview_window("main") {
                 let m_handle = main_win.clone();
@@ -1925,19 +1946,23 @@ pub fn run() {
             }
 
             // System tray menu for instant companion / main / subtitle / quit control.
+            #[cfg(target_os = "macos")]
+            let tray_snip_label = "截屏翻译 (⌘⇧S)";
+            #[cfg(not(target_os = "macos"))]
+            let tray_snip_label = "截屏翻译 (Ctrl+Alt+S)";
             if let (Ok(item_quick), Ok(item_snip), Ok(item_main), Ok(item_sub), Ok(item_quit)) = (
                 MenuItem::with_id(app, "tray_quick", "唤起悬浮翻译 (Quick)", true, None::<&str>),
-                MenuItem::with_id(app, "tray_snip", "截屏翻译 (Ctrl+Alt+S)", true, None::<&str>),
+                MenuItem::with_id(app, "tray_snip", tray_snip_label, true, None::<&str>),
                 MenuItem::with_id(app, "tray_main", "打开主窗口", true, None::<&str>),
                 MenuItem::with_id(app, "tray_sub", "同声传译字幕条", true, None::<&str>),
-                MenuItem::with_id(app, "tray_quit", "完全退出 CAN Translate", true, None::<&str>),
+                MenuItem::with_id(app, "tray_quit", "完全退出 CAN TRANSLATE", true, None::<&str>),
             ) {
                 if let Ok(menu) =
                     Menu::with_items(app, &[&item_quick, &item_snip, &item_main, &item_sub, &item_quit])
                 {
                     let mut builder = TrayIconBuilder::new()
                         .menu(&menu)
-                        .tooltip("CAN Translate · 本地常驻翻译")
+                        .tooltip("CAN TRANSLATE · 本地常驻翻译")
                         .on_menu_event(|app_handle, event| match event.id.as_ref() {
                             "tray_quick" => {
                                 show_quick_window(
@@ -2013,10 +2038,17 @@ pub fn run() {
                                 }
                             }
                         });
+                    #[cfg(target_os = "macos")]
+                    {
+                        builder = builder.icon(tauri::include_image!("icons/tray-icon.png"));
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     if let Some(icon) = app.default_window_icon().cloned() {
                         builder = builder.icon(icon);
                     }
-                    let _ = builder.build(app);
+                    if let Err(e) = builder.build(app) {
+                        eprintln!("Failed to build tray icon: {e}");
+                    }
                 }
             }
 
@@ -2071,6 +2103,18 @@ pub fn run() {
             delete_history_item,
             clear_all_history,
         ])
-        .run(tauri::generate_context!())
-        .expect("CAN Translate 启动失败");
+        .build(tauri::generate_context!())
+        .expect("CAN TRANSLATE 启动失败");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            if let Some(w) = app_handle.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }
+        let _ = (app_handle, event);
+    });
 }

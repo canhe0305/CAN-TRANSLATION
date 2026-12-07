@@ -71,6 +71,13 @@ CAN-TRANSLATION/
   - macOS: `~/Library/Application Support/app.can.translate/`
 - **Windows Portable Mode**: Place an empty `portable` (or `portable.txt`) file next to `can-translate.exe` → all app data (`can-translate.db`, `models/`, `litert-cache/`) automatically relocates to `<exe_dir>\data\`.
 - **Models Directory Override**: Set `CAN_TRANSLATE_MODELS_DIR` env var (desktop) or pass `--models-dir` (CLI/MCP).
+- **Manual Local Model Placement (Offline / Pre-downloaded `.litertlm`)**:
+  - If an agent or user manually downloads `.litertlm` models (e.g. from ModelScope or HuggingFace), place them directly into:
+    - **macOS**: `~/Library/Application Support/app.can.translate/models/`
+    - **Windows (Standard)**: `%APPDATA%\app.can.translate\models\`
+    - **Windows (Portable)**: `<exe_dir>\data\models\`
+  - Expected filenames: `gemma-4-E2B-it.litertlm` (default) or `gemma-4-E4B-it.litertlm` (16 GB+ RAM).
+  - After placing files manually, click **「设置 → 模型 → 刷新模型」** in the desktop app (or call `translate_list_models` / `cantranslate detect`) to detect them immediately without re-downloading.
 - **API Keys**: Stored **exclusively** in OS Credential Manager (`keyring` v3 with `windows-native` / `apple-native`). Never written to plaintext files or the git repo.
 
 ---

@@ -101,25 +101,147 @@ impl RawScreenCapture {
 }
 
 pub fn capture_primary_screen() -> Result<RawScreenCapture, String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         imp::capture_primary_screen()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        Err("当前截屏翻译已原生支持 Windows，macOS 截屏 OCR 将在下一版补齐".to_string())
+        Err("当前平台暂不支持原生截屏翻译".to_string())
     }
 }
 
 pub fn ocr_bgra_region_boxes(capture: &RawScreenCapture) -> Result<Vec<OcrLineBox>, String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         imp::ocr_bgra_region_boxes(capture)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = capture;
-        Err("当前离线 OCR 已原生支持 Windows WinRT".to_string())
+        Err("当前平台暂不支持原生离线 OCR".to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::{OcrLineBox, RawScreenCapture};
+    use std::ffi::{c_char, c_int, CStr};
+
+    #[repr(C)]
+    struct CanOcrBox {
+        text: *mut c_char,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    }
+
+    extern "C" {
+        fn can_macos_capture_primary_screen(
+            out_w: *mut u32,
+            out_h: *mut u32,
+            out_bgra: *mut *mut u8,
+            out_len: *mut usize,
+            out_err: *mut *mut c_char,
+        ) -> c_int;
+        fn can_macos_ocr_bgra(
+            bgra: *const u8,
+            width: u32,
+            height: u32,
+            out_boxes: *mut *mut CanOcrBox,
+            out_count: *mut usize,
+            out_err: *mut *mut c_char,
+        ) -> c_int;
+        fn can_macos_ocr_free_capture(bgra: *mut u8);
+        fn can_macos_ocr_free_boxes(boxes: *mut CanOcrBox, count: usize);
+        fn can_macos_ocr_free_str(s: *mut c_char);
+    }
+
+    fn take_err(err_ptr: *mut c_char, fallback: &str) -> String {
+        if err_ptr.is_null() {
+            return fallback.to_string();
+        }
+        let s = unsafe { CStr::from_ptr(err_ptr) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { can_macos_ocr_free_str(err_ptr) };
+        s
+    }
+
+    pub fn capture_primary_screen() -> Result<RawScreenCapture, String> {
+        let mut w: u32 = 0;
+        let mut h: u32 = 0;
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut len: usize = 0;
+        let mut err_ptr: *mut c_char = std::ptr::null_mut();
+
+        let ok = unsafe {
+            can_macos_capture_primary_screen(&mut w, &mut h, &mut ptr, &mut len, &mut err_ptr)
+        };
+        if ok == 0 || ptr.is_null() || len == 0 {
+            if !ptr.is_null() {
+                unsafe { can_macos_ocr_free_capture(ptr) };
+            }
+            return Err(take_err(err_ptr, "macOS 截屏失败"));
+        }
+
+        let bgra = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+        unsafe { can_macos_ocr_free_capture(ptr) };
+
+        Ok(RawScreenCapture {
+            width: w,
+            height: h,
+            bgra,
+        })
+    }
+
+    pub fn ocr_bgra_region_boxes(capture: &RawScreenCapture) -> Result<Vec<OcrLineBox>, String> {
+        let mut boxes_ptr: *mut CanOcrBox = std::ptr::null_mut();
+        let mut count: usize = 0;
+        let mut err_ptr: *mut c_char = std::ptr::null_mut();
+
+        let ok = unsafe {
+            can_macos_ocr_bgra(
+                capture.bgra.as_ptr(),
+                capture.width,
+                capture.height,
+                &mut boxes_ptr,
+                &mut count,
+                &mut err_ptr,
+            )
+        };
+        if ok == 0 || boxes_ptr.is_null() || count == 0 {
+            if !boxes_ptr.is_null() {
+                unsafe { can_macos_ocr_free_boxes(boxes_ptr, count) };
+            }
+            return Err(take_err(err_ptr, "Vision OCR 识别失败"));
+        }
+
+        let raw_boxes = unsafe { std::slice::from_raw_parts(boxes_ptr, count) };
+        let mut out = Vec::with_capacity(count);
+        for b in raw_boxes {
+            if b.text.is_null() {
+                continue;
+            }
+            let text = unsafe { CStr::from_ptr(b.text) }
+                .to_string_lossy()
+                .into_owned();
+            if !text.trim().is_empty() {
+                out.push(OcrLineBox {
+                    text,
+                    x: b.x,
+                    y: b.y,
+                    w: b.w,
+                    h: b.h,
+                });
+            }
+        }
+        unsafe { can_macos_ocr_free_boxes(boxes_ptr, count) };
+        if out.is_empty() {
+            return Err("未在框选区域识别到清晰文字，请尝试框选更大的文字区域".to_string());
+        }
+        Ok(out)
     }
 }
 

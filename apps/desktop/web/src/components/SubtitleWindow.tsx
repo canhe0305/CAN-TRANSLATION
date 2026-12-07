@@ -140,6 +140,8 @@ export function SubtitleWindow() {
         color: "#f4f6f4",
         fontFamily: "var(--p-cans-font, system-ui, sans-serif)",
         border: "1px solid rgba(255,255,255,0.12)",
+        borderRadius: 12,
+        overflow: "hidden",
       }}
     >
       <div
@@ -157,7 +159,7 @@ export function SubtitleWindow() {
           } as React.CSSProperties
         }
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, pointerEvents: "none" }}>
           <span
             style={{
               width: 8,

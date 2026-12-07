@@ -1,6 +1,145 @@
+use std::collections::VecDeque;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+
+const TARGET_RATE: usize = 16_000;
+const SPEECH_RMS_THRESHOLD: f32 = 0.022;
+const VOICED_PACKETS_TO_TRIGGER: u32 = 2;
+const SOFT_PAUSE_MS: u64 = 240;
+const SILENCE_CUT_MS: u64 = 380;
+const PRE_ROLL_SAMPLES: usize = TARGET_RATE / 5; // 200ms pre-roll
+const OVERLAP_TAIL_SAMPLES: usize = (TARGET_RATE * 15) / 100; // 150ms overlap on forced split
+const SOFT_MIN_SAMPLES: usize = (TARGET_RATE * 12) / 10; // 1.2s before soft breath-cut
+const MAX_UTTERANCE_SAMPLES: usize = (TARGET_RATE * 35) / 10; // 3.5s hard cap
+const MIN_UTTERANCE_SAMPLES: usize = (TARGET_RATE * 55) / 100; // 0.55s
+
+struct SpeechVad {
+    speech_buf: Vec<i16>,
+    pre_roll: VecDeque<i16>,
+    in_speech: bool,
+    voiced_streak: u32,
+    last_voice_at: Instant,
+    last_level_sent: Instant,
+    resample_pos: f64,
+}
+
+impl SpeechVad {
+    fn new() -> Self {
+        Self {
+            speech_buf: Vec::with_capacity(MAX_UTTERANCE_SAMPLES),
+            pre_roll: VecDeque::with_capacity(PRE_ROLL_SAMPLES + 512),
+            in_speech: false,
+            voiced_streak: 0,
+            last_voice_at: Instant::now(),
+            last_level_sent: Instant::now(),
+            resample_pos: 0.0,
+        }
+    }
+
+    fn tick_idle(&mut self, tx: &mpsc::UnboundedSender<AudioCaptureEvent>) {
+        if self.in_speech && self.last_voice_at.elapsed() >= Duration::from_millis(SILENCE_CUT_MS) {
+            self.flush(false, tx);
+            self.in_speech = false;
+        }
+        if self.last_level_sent.elapsed() >= Duration::from_millis(120) {
+            let _ = tx.send(AudioCaptureEvent::Level(0.0));
+            self.last_level_sent = Instant::now();
+        }
+    }
+
+    fn push_mono_f32(
+        &mut self,
+        mono: &[f32],
+        src_rate: usize,
+        tx: &mpsc::UnboundedSender<AudioCaptureEvent>,
+    ) {
+        let rms = compute_rms(mono);
+        if self.last_level_sent.elapsed() >= Duration::from_millis(80) {
+            let _ = tx.send(AudioCaptureEvent::Level((rms * 6.0).min(1.0)));
+            self.last_level_sent = Instant::now();
+        }
+
+        if rms >= SPEECH_RMS_THRESHOLD {
+            self.voiced_streak = self.voiced_streak.saturating_add(1);
+            self.last_voice_at = Instant::now();
+            if !self.in_speech && self.voiced_streak >= VOICED_PACKETS_TO_TRIGGER {
+                self.in_speech = true;
+                self.speech_buf.extend(self.pre_roll.iter().copied());
+                self.pre_roll.clear();
+            }
+        } else {
+            self.voiced_streak = 0;
+        }
+
+        if mono.is_empty() || src_rate == 0 {
+            return;
+        }
+
+        let step = src_rate as f64 / TARGET_RATE as f64;
+        let mut idx = self.resample_pos;
+        while (idx as usize) < mono.len() {
+            let s = mono[idx as usize].clamp(-1.0, 1.0);
+            let sample = (s * i16::MAX as f32) as i16;
+            if self.in_speech {
+                self.speech_buf.push(sample);
+            } else {
+                if self.pre_roll.len() >= PRE_ROLL_SAMPLES {
+                    self.pre_roll.pop_front();
+                }
+                self.pre_roll.push_back(sample);
+            }
+            idx += step;
+        }
+        self.resample_pos = idx - mono.len() as f64;
+
+        if self.in_speech {
+            let silence_ms = self.last_voice_at.elapsed().as_millis() as u64;
+            let soft_cut =
+                self.speech_buf.len() >= SOFT_MIN_SAMPLES && silence_ms >= SOFT_PAUSE_MS;
+            let silence_end = silence_ms >= SILENCE_CUT_MS;
+            let hard_cut = self.speech_buf.len() >= MAX_UTTERANCE_SAMPLES;
+
+            if silence_end || soft_cut {
+                self.flush(false, tx);
+                self.in_speech = false;
+            } else if hard_cut {
+                // Keep a 150ms overlap tail so words straddling a hard cut are never sliced.
+                self.flush(true, tx);
+            }
+        }
+    }
+
+    fn finish(&mut self, tx: &mpsc::UnboundedSender<AudioCaptureEvent>) {
+        if self.in_speech {
+            self.flush(false, tx);
+            self.in_speech = false;
+        }
+    }
+
+    fn flush(&mut self, keep_overlap: bool, tx: &mpsc::UnboundedSender<AudioCaptureEvent>) {
+        if self.speech_buf.len() >= MIN_UTTERANCE_SAMPLES {
+            let _ = tx.send(AudioCaptureEvent::SpeechPcm(self.speech_buf.clone()));
+        }
+        if keep_overlap && self.speech_buf.len() > OVERLAP_TAIL_SAMPLES {
+            let start = self.speech_buf.len() - OVERLAP_TAIL_SAMPLES;
+            let tail = self.speech_buf[start..].to_vec();
+            self.speech_buf.clear();
+            self.speech_buf.extend_from_slice(&tail);
+        } else {
+            self.speech_buf.clear();
+        }
+    }
+}
+
+fn compute_rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f32 = samples.iter().map(|&x| x * x).sum();
+    (sum_sq / samples.len() as f32).sqrt()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioSource {
@@ -68,22 +207,132 @@ pub fn spawn_capture(
                 let _ = tx.send(AudioCaptureEvent::Error(err));
             }
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            if let Err(err) = macos_imp::run_macos_capture(source, stop, &tx) {
+                let _ = tx.send(AudioCaptureEvent::Error(err));
+            }
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let _ = (source, stop);
             let _ = tx.send(AudioCaptureEvent::Error(
-                "当前仅 Windows 已接入原生 WASAPI 实时收音，macOS ScreenCaptureKit 将在下一版补齐".to_string(),
+                "当前平台暂不支持原生实时音频采集".to_string(),
             ));
         }
     });
 }
 
+#[cfg(target_os = "macos")]
+mod macos_imp {
+    use super::{AudioCaptureEvent, AudioSource, SpeechVad};
+    use std::ffi::{c_char, c_int, c_void, CStr};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use tokio::sync::mpsc;
+
+    type PcmCb = extern "C" fn(*const f32, usize, u32, *mut c_void);
+    type ErrCb = extern "C" fn(*const c_char, *mut c_void);
+
+    extern "C" {
+        fn can_macos_audio_start(
+            is_mic: c_int,
+            on_pcm: PcmCb,
+            on_err: ErrCb,
+            ctx: *mut c_void,
+        ) -> *mut c_void;
+        fn can_macos_audio_stop(handle: *mut c_void);
+    }
+
+    struct CallbackCtx {
+        vad: Mutex<SpeechVad>,
+        tx: mpsc::UnboundedSender<AudioCaptureEvent>,
+        stop: Arc<AtomicBool>,
+    }
+
+    extern "C" fn on_pcm_cb(
+        samples: *const f32,
+        frame_count: usize,
+        sample_rate: u32,
+        ctx_ptr: *mut c_void,
+    ) {
+        if samples.is_null() || frame_count == 0 || ctx_ptr.is_null() {
+            return;
+        }
+        let ctx = unsafe { &*(ctx_ptr as *const CallbackCtx) };
+        if ctx.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(samples, frame_count) };
+        if let Ok(mut vad) = ctx.vad.lock() {
+            vad.push_mono_f32(slice, sample_rate as usize, &ctx.tx);
+        }
+    }
+
+    extern "C" fn on_err_cb(err_utf8: *const c_char, ctx_ptr: *mut c_void) {
+        if ctx_ptr.is_null() {
+            return;
+        }
+        let ctx = unsafe { &*(ctx_ptr as *const CallbackCtx) };
+        let msg = if err_utf8.is_null() {
+            "macOS 音频采集异常".to_string()
+        } else {
+            unsafe { CStr::from_ptr(err_utf8) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        let _ = ctx.tx.send(AudioCaptureEvent::Error(msg));
+        ctx.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub fn run_macos_capture(
+        source: AudioSource,
+        stop: Arc<AtomicBool>,
+        tx: &mpsc::UnboundedSender<AudioCaptureEvent>,
+    ) -> Result<(), String> {
+        let is_mic = match source {
+            AudioSource::Mic => 1,
+            AudioSource::Loopback => 0,
+        };
+        let ctx_box = Box::new(CallbackCtx {
+            vad: Mutex::new(SpeechVad::new()),
+            tx: tx.clone(),
+            stop: Arc::clone(&stop),
+        });
+        let ctx_ptr = Box::into_raw(ctx_box);
+        let handle = unsafe { can_macos_audio_start(is_mic, on_pcm_cb, on_err_cb, ctx_ptr as *mut c_void) };
+        if handle.is_null() {
+            unsafe { drop(Box::from_raw(ctx_ptr)) };
+            return Err("无法启动 macOS 音频采集会话".to_string());
+        }
+
+        while !stop.load(Ordering::Relaxed) {
+            if let Ok(mut vad) = unsafe { &*ctx_ptr }.vad.lock() {
+                vad.tick_idle(tx);
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+
+        unsafe {
+            can_macos_audio_stop(handle);
+            // Allow any in-flight GCD callback that already entered to observe stop=true.
+            std::thread::sleep(Duration::from_millis(60));
+            let ctx = Box::from_raw(ctx_ptr);
+            if let Ok(mut vad) = ctx.vad.lock() {
+                vad.finish(tx);
+            };
+        }
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::{AudioCaptureEvent, AudioSource};
+    use super::{AudioCaptureEvent, AudioSource, SpeechVad};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use tokio::sync::mpsc;
     use windows::Win32::Media::Audio::{
         eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
@@ -94,17 +343,6 @@ mod imp {
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
         COINIT_MULTITHREADED,
     };
-
-    const TARGET_RATE: usize = 16_000;
-    const SPEECH_RMS_THRESHOLD: f32 = 0.022;
-    const VOICED_PACKETS_TO_TRIGGER: u32 = 2;
-    const SOFT_PAUSE_MS: u64 = 240;
-    const SILENCE_CUT_MS: u64 = 380;
-    const PRE_ROLL_SAMPLES: usize = TARGET_RATE / 5; // 200ms pre-roll
-    const OVERLAP_TAIL_SAMPLES: usize = (TARGET_RATE * 15) / 100; // 150ms overlap on forced split
-    const SOFT_MIN_SAMPLES: usize = (TARGET_RATE * 12) / 10; // 1.2s before soft breath-cut
-    const MAX_UTTERANCE_SAMPLES: usize = (TARGET_RATE * 35) / 10; // 3.5s hard cap
-    const MIN_UTTERANCE_SAMPLES: usize = (TARGET_RATE * 55) / 100; // 0.55s
 
     pub fn run_wasapi_capture(
         source: AudioSource,
@@ -179,28 +417,13 @@ mod imp {
             .Start()
             .map_err(|e| format!("启动音频采集失败：{e}"))?;
 
-        let mut speech_buf: Vec<i16> = Vec::with_capacity(MAX_UTTERANCE_SAMPLES);
-        let mut pre_roll: std::collections::VecDeque<i16> =
-            std::collections::VecDeque::with_capacity(PRE_ROLL_SAMPLES + 512);
-        let mut in_speech = false;
-        let mut voiced_streak: u32 = 0;
-        let mut last_voice_at = Instant::now();
-        let mut last_level_sent = Instant::now();
-        let mut resample_pos: f64 = 0.0;
-        let step = src_rate as f64 / TARGET_RATE as f64;
+        let mut vad = SpeechVad::new();
 
         while !stop.load(Ordering::Relaxed) {
             let mut packet_len = capture_client.GetNextPacketSize().unwrap_or(0);
             if packet_len == 0 {
                 // Check silence timeout even when no new loopback packets arrive (e.g. speaker paused).
-                if in_speech && last_voice_at.elapsed() >= Duration::from_millis(SILENCE_CUT_MS) {
-                    flush_utterance(&mut speech_buf, false, tx);
-                    in_speech = false;
-                }
-                if last_level_sent.elapsed() >= Duration::from_millis(120) {
-                    let _ = tx.send(AudioCaptureEvent::Level(0.0));
-                    last_level_sent = Instant::now();
-                }
+                vad.tick_idle(tx);
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
@@ -227,86 +450,15 @@ mod imp {
                 };
 
                 let _ = capture_client.ReleaseBuffer(num_frames);
-
-                let rms = compute_rms(&mono);
-                if last_level_sent.elapsed() >= Duration::from_millis(80) {
-                    let _ = tx.send(AudioCaptureEvent::Level((rms * 6.0).min(1.0)));
-                    last_level_sent = Instant::now();
-                }
-
-                if rms >= SPEECH_RMS_THRESHOLD {
-                    voiced_streak = voiced_streak.saturating_add(1);
-                    last_voice_at = Instant::now();
-                    if !in_speech && voiced_streak >= VOICED_PACKETS_TO_TRIGGER {
-                        in_speech = true;
-                        speech_buf.extend(pre_roll.iter().copied());
-                        pre_roll.clear();
-                    }
-                } else {
-                    voiced_streak = 0;
-                }
-
-                if !mono.is_empty() {
-                    let mut idx = resample_pos;
-                    while (idx as usize) < mono.len() {
-                        let s = mono[idx as usize].clamp(-1.0, 1.0);
-                        let sample = (s * i16::MAX as f32) as i16;
-                        if in_speech {
-                            speech_buf.push(sample);
-                        } else {
-                            if pre_roll.len() >= PRE_ROLL_SAMPLES {
-                                pre_roll.pop_front();
-                            }
-                            pre_roll.push_back(sample);
-                        }
-                        idx += step;
-                    }
-                    resample_pos = idx - mono.len() as f64;
-
-                    if in_speech {
-                        let silence_ms = last_voice_at.elapsed().as_millis() as u64;
-                        let soft_cut = speech_buf.len() >= SOFT_MIN_SAMPLES
-                            && silence_ms >= SOFT_PAUSE_MS;
-                        let silence_end = silence_ms >= SILENCE_CUT_MS;
-                        let hard_cut = speech_buf.len() >= MAX_UTTERANCE_SAMPLES;
-
-                        if silence_end || soft_cut {
-                            flush_utterance(&mut speech_buf, false, tx);
-                            in_speech = false;
-                        } else if hard_cut {
-                            // Keep a 150ms overlap tail so words straddling a hard cut are never sliced.
-                            flush_utterance(&mut speech_buf, true, tx);
-                        }
-                    }
-                }
+                vad.push_mono_f32(&mono, src_rate, tx);
 
                 packet_len = capture_client.GetNextPacketSize().unwrap_or(0);
             }
         }
 
-        if in_speech {
-            flush_utterance(&mut speech_buf, false, tx);
-        }
+        vad.finish(tx);
         let _ = audio_client.Stop();
         Ok(())
-    }
-
-    fn flush_utterance(
-        buf: &mut Vec<i16>,
-        keep_overlap: bool,
-        tx: &mpsc::UnboundedSender<AudioCaptureEvent>,
-    ) {
-        if buf.len() >= MIN_UTTERANCE_SAMPLES {
-            let _ = tx.send(AudioCaptureEvent::SpeechPcm(buf.clone()));
-        }
-        if keep_overlap && buf.len() > OVERLAP_TAIL_SAMPLES {
-            let start = buf.len() - OVERLAP_TAIL_SAMPLES;
-            let tail = buf[start..].to_vec();
-            buf.clear();
-            buf.extend_from_slice(&tail);
-        } else {
-            buf.clear();
-        }
     }
 
     unsafe fn detect_is_float(ptr: *const WAVEFORMATEX, fmt: WAVEFORMATEX) -> bool {
@@ -354,13 +506,5 @@ mod imp {
             mono.resize(frames, 0.0);
         }
         mono
-    }
-
-    fn compute_rms(samples: &[f32]) -> f32 {
-        if samples.is_empty() {
-            return 0.0;
-        }
-        let sum_sq: f32 = samples.iter().map(|&x| x * x).sum();
-        (sum_sq / samples.len() as f32).sqrt()
     }
 }

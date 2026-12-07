@@ -238,31 +238,62 @@ export function MainWindow() {
   }
   addOpt(providerId, modelId, `${providerId} · ${modelId}`);
 
+  const isMac =
+    typeof navigator !== "undefined" &&
+    /Mac/i.test(navigator.platform || navigator.userAgent);
+  const snipShortcut = isMac ? "⌘⇧S" : "Ctrl+Alt+S";
+  const formatShortcut = (sc?: string) => {
+    if (!sc || !isMac) return sc;
+    return sc
+      .replace(/Command\+/gi, "⌘")
+      .replace(/Shift\+/gi, "⇧")
+      .replace(/Alt\+|Option\+/gi, "⌥")
+      .replace(/Control\+|Ctrl\+/gi, "⌃");
+  };
+
   return (
-    <div className="cans-shell">
-      <header className="cans-titlebar">
-        <span className="cans-wordmark" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-          <img
-            src="/logo.png"
-            alt="CAN Translate"
-            style={{ width: 20, height: 20, borderRadius: 5, objectFit: "cover", flexShrink: 0 }}
-          />
-          <span>CAN TRANSLATE</span>
-        </span>
+    <div className="cans-shell" data-macos={isMac ? "true" : undefined}>
+      <header
+        className="cans-titlebar"
+        data-macos={isMac ? "true" : undefined}
+        data-tauri-drag-region
+        onDoubleClick={(e) => {
+          if (
+            e.target === e.currentTarget ||
+            (e.target as HTMLElement)?.classList?.contains("cans-titlebar")
+          ) {
+            void appToggleMaximize();
+          }
+        }}
+      >
+        <span className="cans-wordmark">CAN TRANSLATE</span>
         <div className="cans-header-actions">
           <button
             className="cans-icon-btn"
-            title="框选屏幕任意区域进行离线 OCR 识别并即时翻译（快捷键 Ctrl+Alt+S）"
+            title={`框选屏幕任意区域进行离线 OCR 识别并即时翻译（快捷键 ${snipShortcut}）`}
             onClick={() => void startScreenshotSnip()}
           >
-            📷 截屏翻译
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 8V6a2 2 0 0 1 2-2h2" />
+              <path d="M16 4h2a2 2 0 0 1 2 2v2" />
+              <path d="M20 16v2a2 2 0 0 1-2 2h-2" />
+              <path d="M8 20H6a2 2 0 0 1-2-2v-2" />
+              <rect x="8" y="9" width="8" height="6" rx="1" />
+            </svg>
+            截屏翻译
           </button>
           <button
             className="cans-icon-btn"
             title="打开悬浮双语同声传译字幕条（支持系统声音内录与麦克风，纯离线 Gemma 4 音频直译）"
             onClick={() => void openSubtitleWindow()}
           >
-            🎙️ 同声传译
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="9" y="2" width="6" height="11" rx="3" />
+              <path d="M5 10a7 7 0 0 0 14 0" />
+              <line x1="12" y1="17" x2="12" y2="21" />
+              <line x1="8" y1="21" x2="16" y2="21" />
+            </svg>
+            同声传译
           </button>
           <button
             className="cans-icon-btn"
@@ -275,24 +306,26 @@ export function MainWindow() {
           >
             <span
               className={`cans-dot ${settings?.shortcut_registered ? "" : "offline"}`}
-              style={{ display: "inline-block", marginRight: 6 }}
+              style={{ display: "inline-block" }}
             />
-            ⤡ 迷你模式{settings ? ` (${settings.shortcut})` : ""}
+            迷你模式{settings ? ` (${formatShortcut(settings.shortcut)})` : ""}
           </button>
           <button className="cans-icon-btn" onClick={() => openSettingsTab("general")}>
             设置
           </button>
-          <div className="cans-window-controls">
-            <button title="最小化" onClick={() => void appMinimize()}>
-              &#x2013;
-            </button>
-            <button title="最大化" onClick={() => void appToggleMaximize()}>
-              &#x25A1;
-            </button>
-            <button className="close" title="关闭" onClick={() => void appClose()}>
-              &#x2715;
-            </button>
-          </div>
+          {!isMac && (
+            <div className="cans-window-controls">
+              <button title="最小化" onClick={() => void appMinimize()}>
+                &#x2013;
+              </button>
+              <button title="最大化" onClick={() => void appToggleMaximize()}>
+                &#x25A1;
+              </button>
+              <button className="close" title="关闭" onClick={() => void appClose()}>
+                &#x2715;
+              </button>
+            </div>
+          )}
         </div>
       </header>
 

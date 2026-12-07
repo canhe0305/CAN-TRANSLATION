@@ -269,13 +269,14 @@ dependencies = [
 
 [[package]]
 name = "can-translate"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "can-translate-core",
  "can-translate-platform",
  "can-translate-providers",
  "can-translate-storage",
+ "cc",
  "png",
  "serde",
  "serde_json",
@@ -290,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "can-translate-core"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "serde",
@@ -302,14 +303,14 @@ dependencies = [
 
 [[package]]
 name = "can-translate-platform"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "can-translate-providers"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -325,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "can-translate-storage"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "keyring",
  "rusqlite",

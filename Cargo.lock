@@ -120,7 +120,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "can-translate-cli"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "can-translate-core",
  "can-translate-platform",
@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "can-translate-core"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "serde",
@@ -147,14 +147,14 @@ dependencies = [
 
 [[package]]
 name = "can-translate-platform"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "can-translate-providers"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "can-translate-storage"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "keyring",
  "rusqlite",

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>CAN TRANSLATE 需要访问麦克风以提供离线实时同声传译。</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>CAN TRANSLATE 需要录制系统音频以提供离线实时同声传译。</string>
+</dict>
+</plist>

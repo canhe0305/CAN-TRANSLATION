@@ -105,6 +105,17 @@ jobs:
           TAURI_BUNDLER_DMG_IGNORE_CI: "true"
         run: npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --features custom-protocol
 
+      - name: Embed cantranslate CLI into macOS .app bundle
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        run: |
+          APP_DIR="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/CAN TRANSLATE.app"
+          if [ -d "$APP_DIR" ]; then
+            cp "target/${{ matrix.target }}/release/cantranslate" "$APP_DIR/Contents/MacOS/cantranslate"
+            chmod +x "$APP_DIR/Contents/MacOS/cantranslate"
+            codesign --force --deep --sign - "$APP_DIR"
+          fi
+
       - name: Package Windows Portable ZIP
         if: matrix.platform == 'windows-latest'
         shell: pwsh
