@@ -109,10 +109,15 @@ export type DownloadStreamEvent =
   | { event: "cancelled"; payload: { model_id: string; partial_bytes: number } }
   | { event: "failed"; payload: { model_id: string; error: string } };
 
+export type UiLanguage = "zh-CN" | "en";
+
 export interface AppSettingsSnapshot {
   default_provider: string;
   default_model: string;
   default_mode: TranslationMode;
+  ui_language: UiLanguage;
+  onboarding_completed: boolean;
+  default_target_lang: string;
   shortcut: string;
   shortcut_registered: boolean;
   shortcut_error?: string | null;

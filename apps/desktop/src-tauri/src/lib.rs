@@ -31,6 +31,39 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 #[cfg(target_os = "macos")]
+mod macos_fullscreen {
+    use std::ffi::c_void;
+    use tauri::Emitter;
+
+    type FullscreenCb = extern "C" fn(bool, *mut c_void);
+
+    extern "C" {
+        fn can_macos_configure_fullscreen(
+            ns_window_ptr: *mut c_void,
+            callback: FullscreenCb,
+            ctx: *mut c_void,
+        );
+    }
+
+    extern "C" fn on_fullscreen_change(is_fullscreen: bool, ctx: *mut c_void) {
+        if ctx.is_null() {
+            return;
+        }
+        let app = unsafe { &*(ctx as *const tauri::AppHandle) };
+        let _ = app.emit("main:fullscreen", is_fullscreen);
+    }
+
+    pub fn install(window: &tauri::WebviewWindow, app: tauri::AppHandle) {
+        if let Ok(ns_win) = window.ns_window() {
+            let ctx = Box::into_raw(Box::new(app)) as *mut c_void;
+            unsafe {
+                can_macos_configure_fullscreen(ns_win, on_fullscreen_change, ctx);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 const DEFAULT_SHORTCUT: &str = "Command+Shift+T";
 #[cfg(not(target_os = "macos"))]
 const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+T";
@@ -72,6 +105,9 @@ pub struct AppSettingsSnapshot {
     pub default_provider: String,
     pub default_model: String,
     pub default_mode: String,
+    pub ui_language: String,
+    pub onboarding_completed: bool,
+    pub default_target_lang: String,
     pub shortcut: String,
     pub shortcut_registered: bool,
     pub shortcut_error: Option<String>,
@@ -398,6 +434,18 @@ fn app_minimize(window: tauri::Window) -> Result<(), String> {
 
 #[tauri::command]
 fn app_toggle_maximize(window: tauri::Window) -> Result<(), String> {
+    if window.is_fullscreen().unwrap_or(false) {
+        #[cfg(target_os = "macos")]
+        {
+            return Ok(());
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            window.set_fullscreen(false).map_err(|e| e.to_string())?;
+            let _ = window.emit("main:fullscreen", false);
+            return Ok(());
+        }
+    }
     if window.is_maximized().unwrap_or(false) {
         window.unmaximize().map_err(|e| e.to_string())
     } else {
@@ -406,10 +454,145 @@ fn app_toggle_maximize(window: tauri::Window) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn app_is_fullscreen(window: tauri::Window) -> Result<bool, String> {
+    window.is_fullscreen().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn app_toggle_fullscreen(window: tauri::Window) -> Result<bool, String> {
+    let next = !window.is_fullscreen().unwrap_or(false);
+    window.set_fullscreen(next).map_err(|e| e.to_string())?;
+    let _ = window.emit("main:fullscreen", next);
+    Ok(next)
+}
+
+#[tauri::command]
 fn app_close(window: tauri::Window) -> Result<(), String> {
     // Gemini Desktop style: closing main window hides it to the system tray
     // so the warmed GPU model & global shortcut stay instantly ready.
+    if window.is_fullscreen().unwrap_or(false) {
+        let _ = window.set_fullscreen(false);
+        let _ = window.emit("main:fullscreen", false);
+        #[cfg(target_os = "macos")]
+        {
+            let win_clone = window.clone();
+            tauri::async_runtime::spawn(async move {
+                for _ in 0..20 {
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    if !win_clone.is_fullscreen().unwrap_or(false) {
+                        break;
+                    }
+                }
+                let _ = win_clone.hide();
+            });
+            return Ok(());
+        }
+    }
     window.hide().map_err(|e| e.to_string())
+}
+
+fn normalize_ui_language(raw: &str) -> &'static str {
+    if raw.eq_ignore_ascii_case("en") || raw.to_ascii_lowercase().starts_with("en-") {
+        "en"
+    } else {
+        "zh-CN"
+    }
+}
+
+fn read_ui_language(storage: &LocalStorage) -> &'static str {
+    let raw = storage
+        .get_setting("app.ui_language")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "zh-CN".to_string());
+    normalize_ui_language(&raw)
+}
+
+fn build_tray_menu(app: &tauri::AppHandle, ui_lang: &str) -> Result<Menu<tauri::Wry>, String> {
+    let is_en = ui_lang == "en";
+    #[cfg(target_os = "macos")]
+    let tray_snip_label = if is_en {
+        "Screenshot Translate (⌘⇧S)"
+    } else {
+        "截屏翻译 (⌘⇧S)"
+    };
+    #[cfg(not(target_os = "macos"))]
+    let tray_snip_label = if is_en {
+        "Screenshot Translate (Ctrl+Alt+S)"
+    } else {
+        "截屏翻译 (Ctrl+Alt+S)"
+    };
+
+    let (quick_label, main_label, sub_label, quit_label) = if is_en {
+        (
+            "Quick Translate",
+            "Open Main Window",
+            "Live Interpretation Subtitles",
+            "Quit CAN TRANSLATE",
+        )
+    } else {
+        (
+            "唤起悬浮翻译 (Quick)",
+            "打开主窗口",
+            "同声传译字幕条",
+            "完全退出 CAN TRANSLATE",
+        )
+    };
+
+    let item_quick = MenuItem::with_id(app, "tray_quick", quick_label, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let item_snip = MenuItem::with_id(app, "tray_snip", tray_snip_label, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let item_main = MenuItem::with_id(app, "tray_main", main_label, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let item_sub = MenuItem::with_id(app, "tray_sub", sub_label, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let item_quit = MenuItem::with_id(app, "tray_quit", quit_label, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+
+    Menu::with_items(app, &[&item_quick, &item_snip, &item_main, &item_sub, &item_quit])
+        .map_err(|e| e.to_string())
+}
+
+fn tray_tooltip_for(ui_lang: &str) -> &'static str {
+    if ui_lang == "en" {
+        "CAN TRANSLATE · Local-first AI Translation"
+    } else {
+        "CAN TRANSLATE · 本地常驻翻译"
+    }
+}
+
+#[tauri::command]
+fn set_ui_language(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    language: String,
+    complete_onboarding: Option<bool>,
+    update_default_target: Option<bool>,
+) -> Result<String, String> {
+    let normalized = normalize_ui_language(&language);
+    state.storage.set_setting("app.ui_language", normalized)?;
+    if complete_onboarding.unwrap_or(false) {
+        state
+            .storage
+            .set_setting("app.onboarding_completed", "true")?;
+    }
+    if update_default_target.unwrap_or(false) {
+        let default_target = if normalized == "en" { "en" } else { "zh-CN" };
+        state
+            .storage
+            .set_setting("general.default_target_lang", default_target)?;
+    }
+
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        if let Ok(menu) = build_tray_menu(&app, normalized) {
+            let _ = tray.set_menu(Some(menu));
+        }
+        let _ = tray.set_tooltip(Some(tray_tooltip_for(normalized)));
+    }
+
+    let _ = app.emit("app:ui-language", normalized);
+    Ok(normalized.to_string())
 }
 
 #[tauri::command]
@@ -639,8 +822,13 @@ async fn verify_and_save_cloud_provider(
     let url = base_url.trim().to_string();
     let model = model_id.trim().to_string();
 
+    let is_en = read_ui_language(&state.storage) == "en";
     if url.is_empty() || model.is_empty() {
-        return Err("API 地址和模型 ID 不能为空".to_string());
+        return Err(if is_en {
+            "API Base URL and Model ID cannot be empty".to_string()
+        } else {
+            "API 地址和模型 ID 不能为空".to_string()
+        });
     }
 
     // Use newly entered key if provided, otherwise fall back to already-stored key.
@@ -652,7 +840,13 @@ async fn verify_and_save_cloud_provider(
             .ok()
             .flatten()
             .filter(|k| !k.trim().is_empty())
-            .ok_or_else(|| "请先输入 API Key".to_string())?,
+            .ok_or_else(|| {
+                if is_en {
+                    "Please enter an API Key first".to_string()
+                } else {
+                    "请先输入 API Key".to_string()
+                }
+            })?,
     };
 
     // Build an ephemeral provider to verify connectivity BEFORE persisting anything!
@@ -687,14 +881,19 @@ async fn verify_and_save_cloud_provider(
         .map_err(|e| TranslationError::from(e).message)?;
     let latency_ms = started.elapsed().as_millis() as u64;
 
+    let is_en = read_ui_language(&state.storage) == "en";
     if !st.reachable {
         // Strict Verify-Before-Save: DO NOT save or activate when connection fails!
         return Ok(CloudTestResult {
             reachable: false,
             latency_ms,
-            detail: st
-                .detail
-                .unwrap_or_else(|| "连接测试失败，未保存此配置".to_string()),
+            detail: st.detail.unwrap_or_else(|| {
+                if is_en {
+                    "Connection test failed. Profile was not saved.".to_string()
+                } else {
+                    "连接测试失败，未保存此配置".to_string()
+                }
+            }),
         });
     }
 
@@ -719,7 +918,13 @@ async fn verify_and_save_cloud_provider(
         reachable: true,
         latency_ms,
         detail: if activate {
-            format!("验证通过并已切换使用 ({latency_ms} ms)")
+            if is_en {
+                format!("Verified and activated ({latency_ms} ms)")
+            } else {
+                format!("验证通过并已切换使用 ({latency_ms} ms)")
+            }
+        } else if is_en {
+            format!("Verified and saved ({latency_ms} ms)")
         } else {
             format!("验证通过并已保存 ({latency_ms} ms)")
         },
@@ -982,6 +1187,22 @@ async fn cancel_translation(state: State<'_, AppState>, request_id: String) -> R
 
 #[tauri::command]
 fn get_settings_snapshot(state: State<'_, AppState>) -> Result<AppSettingsSnapshot, String> {
+    let ui_language = read_ui_language(&state.storage).to_string();
+    let onboarding_completed = state
+        .storage
+        .get_setting("app.onboarding_completed")?
+        .as_deref()
+        == Some("true");
+    let default_target_lang = state
+        .storage
+        .get_setting("general.default_target_lang")?
+        .unwrap_or_else(|| {
+            if ui_language == "en" {
+                "en".to_string()
+            } else {
+                "zh-CN".to_string()
+            }
+        });
     Ok(AppSettingsSnapshot {
         default_provider: state
             .storage
@@ -995,6 +1216,9 @@ fn get_settings_snapshot(state: State<'_, AppState>) -> Result<AppSettingsSnapsh
             .storage
             .get_setting("general.default_mode")?
             .unwrap_or_else(|| "faithful".to_string()),
+        ui_language,
+        onboarding_completed,
+        default_target_lang,
         shortcut: state
             .storage
             .get_setting("shortcuts.quick_translate")?
@@ -1109,12 +1333,22 @@ fn ensure_subtitle_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow
     if let Some(win) = app.get_webview_window("subtitle") {
         return Ok(win);
     }
+    let title = app
+        .try_state::<AppState>()
+        .map(|st| {
+            if read_ui_language(&st.storage) == "en" {
+                "CAN Live Interpretation"
+            } else {
+                "CAN 同声传译字幕"
+            }
+        })
+        .unwrap_or("CAN Live Interpretation");
     WebviewWindowBuilder::new(
         app,
         "subtitle",
         WebviewUrl::App("index.html#subtitle".into()),
     )
-    .title("CAN 同声传译字幕")
+    .title(title)
     .inner_size(760.0, 230.0)
     .min_inner_size(460.0, 160.0)
     .decorations(false)
@@ -1264,7 +1498,20 @@ async fn complete_screenshot_snip(
         .collect::<Vec<_>>()
         .join("\n");
 
-    let target_lang = target_language.unwrap_or_else(|| "zh-CN".to_string());
+    let target_lang = target_language.unwrap_or_else(|| {
+        state
+            .storage
+            .get_setting("general.default_target_lang")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                if read_ui_language(&state.storage) == "en" {
+                    "en".to_string()
+                } else {
+                    "zh-CN".to_string()
+                }
+            })
+    });
     let service = state.build_service();
     let req = TranslationRequest {
         id: Uuid::new_v4().to_string(),
@@ -1915,7 +2162,7 @@ pub fn run() {
             }
 
             // Build main window with platform-appropriate chrome:
-            // macOS uses native Overlay titlebar (traffic lights + rounded corners + hairline border),
+            // macOS uses native Overlay titlebar (traffic lights + rounded corners + hairline border + native fullscreen),
             // while Windows/Linux uses frameless custom titlebar.
             let main_builder = WebviewWindowBuilder::new(
                 app,
@@ -1924,7 +2171,9 @@ pub fn run() {
             )
             .title("CAN TRANSLATE")
             .inner_size(1080.0, 720.0)
-            .min_inner_size(760.0, 540.0);
+            .min_inner_size(760.0, 540.0)
+            .resizable(true)
+            .maximizable(true);
             #[cfg(target_os = "macos")]
             let main_builder = main_builder
                 .decorations(true)
@@ -1934,121 +2183,144 @@ pub fn run() {
             let main_builder = main_builder.decorations(false);
             let _ = main_builder.build();
 
-            // Hide main window to tray instead of killing the warmed GPU model on close button.
+            // Hide main window to tray instead of killing the warmed GPU model on close button,
+            // and keep frontend in sync with native macOS fullscreen transitions.
             if let Some(main_win) = app.get_webview_window("main") {
+                #[cfg(target_os = "macos")]
+                macos_fullscreen::install(&main_win, app.handle().clone());
+
                 let m_handle = main_win.clone();
-                main_win.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
+                let last_fullscreen = Arc::new(AtomicBool::new(
+                    main_win.is_fullscreen().unwrap_or(false),
+                ));
+                main_win.on_window_event(move |event| match event {
+                    WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
+                        if m_handle.is_fullscreen().unwrap_or(false) {
+                            let _ = m_handle.set_fullscreen(false);
+                            let _ = m_handle.emit("main:fullscreen", false);
+                            #[cfg(target_os = "macos")]
+                            {
+                                let h = m_handle.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    for _ in 0..20 {
+                                        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                                        if !h.is_fullscreen().unwrap_or(false) {
+                                            break;
+                                        }
+                                    }
+                                    let _ = h.hide();
+                                });
+                                return;
+                            }
+                        }
                         let _ = m_handle.hide();
                     }
+                    WindowEvent::Resized(_) => {
+                        let fs = m_handle.is_fullscreen().unwrap_or(false);
+                        let prev = last_fullscreen.swap(fs, Ordering::Relaxed);
+                        if prev != fs {
+                            let _ = m_handle.emit("main:fullscreen", fs);
+                        }
+                    }
+                    _ => {}
                 });
             }
 
             // System tray menu for instant companion / main / subtitle / quit control.
-            #[cfg(target_os = "macos")]
-            let tray_snip_label = "截屏翻译 (⌘⇧S)";
-            #[cfg(not(target_os = "macos"))]
-            let tray_snip_label = "截屏翻译 (Ctrl+Alt+S)";
-            if let (Ok(item_quick), Ok(item_snip), Ok(item_main), Ok(item_sub), Ok(item_quit)) = (
-                MenuItem::with_id(app, "tray_quick", "唤起悬浮翻译 (Quick)", true, None::<&str>),
-                MenuItem::with_id(app, "tray_snip", tray_snip_label, true, None::<&str>),
-                MenuItem::with_id(app, "tray_main", "打开主窗口", true, None::<&str>),
-                MenuItem::with_id(app, "tray_sub", "同声传译字幕条", true, None::<&str>),
-                MenuItem::with_id(app, "tray_quit", "完全退出 CAN TRANSLATE", true, None::<&str>),
-            ) {
-                if let Ok(menu) =
-                    Menu::with_items(app, &[&item_quick, &item_snip, &item_main, &item_sub, &item_quit])
-                {
-                    let mut builder = TrayIconBuilder::new()
-                        .menu(&menu)
-                        .tooltip("CAN TRANSLATE · 本地常驻翻译")
-                        .on_menu_event(|app_handle, event| match event.id.as_ref() {
-                            "tray_quick" => {
-                                show_quick_window(
-                                    app_handle,
-                                    quick_capture::CapturedText {
-                                        text: String::new(),
-                                        capture_mode: quick_capture::CaptureMode::Manual,
-                                    },
-                                );
-                            }
-                            "tray_snip" => {
-                                let handle = app_handle.clone();
-                                std::thread::spawn(move || {
-                                    std::thread::sleep(std::time::Duration::from_millis(120));
-                                    if let Ok(raw) = screen_ocr::capture_primary_screen() {
-                                        if let Ok(data_url) = raw.to_fast_preview_data_url() {
-                                            if let Some(st) = handle.try_state::<AppState>() {
-                                                if let Ok(mut g) = st.last_screen.lock() {
-                                                    *g = Some(raw);
-                                                }
+            let initial_ui_lang = app
+                .try_state::<AppState>()
+                .map(|st| read_ui_language(&st.storage))
+                .unwrap_or("zh-CN");
+            if let Ok(menu) = build_tray_menu(app.handle(), initial_ui_lang) {
+                let mut builder = TrayIconBuilder::with_id("main-tray")
+                    .menu(&menu)
+                    .tooltip(tray_tooltip_for(initial_ui_lang))
+                    .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                        "tray_quick" => {
+                            show_quick_window(
+                                app_handle,
+                                quick_capture::CapturedText {
+                                    text: String::new(),
+                                    capture_mode: quick_capture::CaptureMode::Manual,
+                                },
+                            );
+                        }
+                        "tray_snip" => {
+                            let handle = app_handle.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(120));
+                                if let Ok(raw) = screen_ocr::capture_primary_screen() {
+                                    if let Ok(data_url) = raw.to_fast_preview_data_url() {
+                                        if let Some(st) = handle.try_state::<AppState>() {
+                                            if let Ok(mut g) = st.last_screen.lock() {
+                                                *g = Some(raw);
                                             }
-                                            let h2 = handle.clone();
-                                            let _ = handle.run_on_main_thread(move || {
-                                                if let Some(snip) = h2.get_webview_window("snip") {
-                                                    let _ = snip.set_fullscreen(true);
-                                                    let _ = snip.set_always_on_top(true);
-                                                    let _ = snip.show();
-                                                    let _ = snip.set_focus();
-                                                    let _ = snip.emit(
-                                                        "snip:ready",
-                                                        serde_json::json!({ "image": data_url }),
-                                                    );
-                                                }
-                                            });
                                         }
+                                        let h2 = handle.clone();
+                                        let _ = handle.run_on_main_thread(move || {
+                                            if let Some(snip) = h2.get_webview_window("snip") {
+                                                let _ = snip.set_fullscreen(true);
+                                                let _ = snip.set_always_on_top(true);
+                                                let _ = snip.show();
+                                                let _ = snip.set_focus();
+                                                let _ = snip.emit(
+                                                    "snip:ready",
+                                                    serde_json::json!({ "image": data_url }),
+                                                );
+                                            }
+                                        });
                                     }
-                                });
+                                }
+                            });
+                        }
+                        "tray_main" => {
+                            if let Some(w) = app_handle.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
                             }
-                            "tray_main" => {
-                                if let Some(w) = app_handle.get_webview_window("main") {
+                        }
+                        "tray_sub" => {
+                            let handle = app_handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Ok(w) = ensure_subtitle_window(&handle) {
                                     let _ = w.show();
                                     let _ = w.unminimize();
                                     let _ = w.set_focus();
                                 }
+                            });
+                        }
+                        "tray_quit" => {
+                            app_handle.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let app_handle = tray.app_handle();
+                            if let Some(w) = app_handle.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
                             }
-                            "tray_sub" => {
-                                let handle = app_handle.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    if let Ok(w) = ensure_subtitle_window(&handle) {
-                                        let _ = w.show();
-                                        let _ = w.unminimize();
-                                        let _ = w.set_focus();
-                                    }
-                                });
-                            }
-                            "tray_quit" => {
-                                app_handle.exit(0);
-                            }
-                            _ => {}
-                        })
-                        .on_tray_icon_event(|tray, event| {
-                            if let TrayIconEvent::Click {
-                                button: MouseButton::Left,
-                                button_state: MouseButtonState::Up,
-                                ..
-                            } = event
-                            {
-                                let app_handle = tray.app_handle();
-                                if let Some(w) = app_handle.get_webview_window("main") {
-                                    let _ = w.show();
-                                    let _ = w.unminimize();
-                                    let _ = w.set_focus();
-                                }
-                            }
-                        });
-                    #[cfg(target_os = "macos")]
-                    {
-                        builder = builder.icon(tauri::include_image!("icons/tray-icon.png"));
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    if let Some(icon) = app.default_window_icon().cloned() {
-                        builder = builder.icon(icon);
-                    }
-                    if let Err(e) = builder.build(app) {
-                        eprintln!("Failed to build tray icon: {e}");
-                    }
+                        }
+                    });
+                #[cfg(target_os = "macos")]
+                {
+                    builder = builder.icon(tauri::include_image!("icons/tray-icon.png"));
+                }
+                #[cfg(not(target_os = "macos"))]
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    builder = builder.icon(icon);
+                }
+                if let Err(e) = builder.build(app) {
+                    eprintln!("Failed to build tray icon: {e}");
                 }
             }
 
@@ -2066,8 +2338,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_minimize,
             app_toggle_maximize,
+            app_is_fullscreen,
+            app_toggle_fullscreen,
             app_close,
             app_quit,
+            set_ui_language,
             quick_hide,
             quick_set_pinned,
             open_main_from_quick,

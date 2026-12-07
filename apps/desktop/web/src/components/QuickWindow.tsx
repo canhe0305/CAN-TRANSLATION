@@ -1,9 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
+import { getLanguageOptions, getMessages, useSyncedUiLanguage } from "../i18n";
 import {
   cancelTranslation,
   getSettingsSnapshot,
-  LANGUAGES,
   openMainFromQuick,
   openSubtitleWindow,
   quickHide,
@@ -15,10 +15,17 @@ import {
 import type { QuickPayload } from "../types";
 
 export function QuickWindow() {
+  const [uiLang] = useSyncedUiLanguage();
+  const q = getMessages(uiLang).quick;
+  const languages = getLanguageOptions(uiLang);
+  const isMac =
+    typeof navigator !== "undefined" &&
+    /Mac/i.test(navigator.platform || navigator.userAgent);
+
   const [sourceText, setSourceText] = useState("");
   const [captureMode, setCaptureMode] = useState<string>("manual");
   const [translatedText, setTranslatedText] = useState("");
-  const [targetLang, setTargetLang] = useState("zh-CN");
+  const [targetLang, setTargetLang] = useState(() => (uiLang === "en" ? "en" : "zh-CN"));
   const [modelLabel, setModelLabel] = useState("gemma-4-E2B-it.litertlm");
   const [pinned, setPinned] = useState(false);
   const [translating, setTranslating] = useState(false);
@@ -26,6 +33,13 @@ export function QuickWindow() {
   const [errorMsg, setErrorMsg] = useState("");
   const activeReqRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const userChangedTargetRef = useRef(false);
+
+  useEffect(() => {
+    if (!userChangedTargetRef.current) {
+      setTargetLang(uiLang === "en" ? "en" : "zh-CN");
+    }
+  }, [uiLang]);
 
   const runQuickTranslate = async (text: string, toLang: string) => {
     if (!text.trim()) return;
@@ -58,7 +72,7 @@ export function QuickWindow() {
             setTranslating(false);
             activeReqRef.current = null;
           } else if (ev.event === "failed") {
-            setErrorMsg(`${ev.payload.message}（${ev.payload.suggestion}）`);
+            setErrorMsg(`${ev.payload.message} (${ev.payload.suggestion})`);
             setTranslating(false);
             activeReqRef.current = null;
           } else if (ev.event === "cancelled") {
@@ -122,33 +136,37 @@ export function QuickWindow() {
       <div
         className="cans-quick-bar"
         data-tauri-drag-region
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
-          WebkitAppRegion: "drag",
-        } as React.CSSProperties}
+        style={
+          {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            WebkitAppRegion: "drag",
+          } as React.CSSProperties
+        }
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8, pointerEvents: "none" }}>
           <strong style={{ fontSize: 13, letterSpacing: -0.3 }}>CAN</strong>
           <span className="cans-pill" style={{ fontSize: 11, padding: "2px 8px" }}>
             {captureMode === "selection"
-              ? "划词"
+              ? q.modeSelection
               : captureMode === "clipboard"
-                ? "剪贴板"
-                : "迷你模式"}{" "}
+                ? q.modeClipboard
+                : q.modeManual}{" "}
             · {modelLabel.replace(".litertlm", "")}
           </span>
         </div>
 
         <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 4,
-            WebkitAppRegion: "no-drag",
-          } as React.CSSProperties}
+          style={
+            {
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
+              WebkitAppRegion: "no-drag",
+            } as React.CSSProperties
+          }
         >
           <select
             className="cans-select"
@@ -156,25 +174,24 @@ export function QuickWindow() {
             value={targetLang}
             onChange={(e) => {
               const next = e.target.value;
+              userChangedTargetRef.current = true;
               setTargetLang(next);
               if (sourceText.trim()) void runQuickTranslate(sourceText, next);
             }}
           >
-            {LANGUAGES.filter((l) => l.code !== "auto").map((l) => (
-              <option key={l.code} value={l.code}>
-                → {l.label}
-              </option>
-            ))}
+            {languages
+              .filter((l) => l.code !== "auto")
+              .map((l) => (
+                <option key={l.code} value={l.code}>
+                  → {l.label}
+                </option>
+              ))}
           </select>
 
           <button
             className="cans-icon-btn"
             style={{ padding: "4px 8px", fontSize: 12 }}
-            title={
-              typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent)
-                ? "截屏翻译 (⌘⇧S)"
-                : "截屏翻译 (Ctrl+Alt+S)"
-            }
+            title={q.snipTitle(isMac)}
             onClick={() => void startScreenshotSnip()}
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -189,7 +206,7 @@ export function QuickWindow() {
           <button
             className="cans-icon-btn"
             style={{ padding: "4px 8px", fontSize: 12 }}
-            title="打开同声传译字幕条"
+            title={q.subtitleTitle}
             onClick={() => void openSubtitleWindow()}
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -207,29 +224,29 @@ export function QuickWindow() {
               background: pinned ? "var(--p-cans-soft)" : undefined,
               color: pinned ? "var(--p-cans-ink)" : undefined,
             }}
-            title={pinned ? "已固定（失焦不隐藏）" : "未固定（点击外部自动收起）"}
+            title={pinned ? q.pinnedTitle : q.unpinnedTitle}
             onClick={async () => {
               const next = !pinned;
               setPinned(next);
               await quickSetPinned(next);
             }}
           >
-            {pinned ? "📌 已钉住" : "📌"}
+            {pinned ? q.pinnedLabel : "📌"}
           </button>
 
           <button
             className="cans-icon-btn"
             style={{ padding: "4px 8px", fontSize: 12 }}
-            title="展开到主窗口（保留当前原文与译文）"
+            title={q.expandTitle}
             onClick={() => void openMainFromQuick(sourceText, translatedText)}
           >
-            ⤢ 展开
+            {q.expandLabel}
           </button>
 
           <button
             className="cans-icon-btn"
             style={{ padding: "4px 7px", fontSize: 12 }}
-            title="收起 (Esc)"
+            title={q.hideTitle}
             onClick={() => void quickHide()}
           >
             ✕
@@ -260,7 +277,7 @@ export function QuickWindow() {
               void runQuickTranslate(sourceText, targetLang);
             }
           }}
-          placeholder="输入、粘贴或划词自动填入（Enter 立即翻译 · Shift+Enter 换行 · Esc 收起）"
+          placeholder={q.inputPlaceholder}
           style={{
             flex: 1,
             border: "none",
@@ -279,7 +296,7 @@ export function QuickWindow() {
               if (activeReqRef.current) await cancelTranslation(activeReqRef.current);
             }}
           >
-            停止
+            {q.stopBtn}
           </button>
         ) : (
           <button
@@ -288,7 +305,7 @@ export function QuickWindow() {
             disabled={!sourceText.trim()}
             onClick={() => void runQuickTranslate(sourceText, targetLang)}
           >
-            翻译
+            {q.translateBtn}
           </button>
         )}
       </div>
@@ -311,7 +328,7 @@ export function QuickWindow() {
             className="cans-quick-dst"
             value={translatedText}
             onChange={(e) => setTranslatedText(e.target.value)}
-            placeholder={translating ? "正在流式翻译..." : "译文将在此实时显示"}
+            placeholder={translating ? q.streamingPlaceholder : q.targetPlaceholder}
             style={{
               flex: 1,
               width: "100%",
@@ -330,7 +347,7 @@ export function QuickWindow() {
       {/* Bottom quick actions */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <span style={{ fontSize: 11, color: "var(--p-cans-muted)" }}>
-          {pinned ? "已钉住置顶" : "点击外部空白或按 Esc 自动收起"}
+          {pinned ? q.footerPinned : q.footerAutoHide}
         </span>
         <div style={{ display: "flex", gap: 6 }}>
           <button
@@ -343,7 +360,7 @@ export function QuickWindow() {
               setTimeout(() => setCopied(false), 1200);
             }}
           >
-            {copied ? "已复制" : "复制"}
+            {copied ? q.copiedBtn : q.copyBtn}
           </button>
           <button
             className="cans-btn cans-btn-primary"
@@ -353,7 +370,7 @@ export function QuickWindow() {
               await replaceSelectionText(translatedText);
             }}
           >
-            替换原文
+            {q.replaceBtn}
           </button>
         </div>
       </div>

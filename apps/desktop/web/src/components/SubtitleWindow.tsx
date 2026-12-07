@@ -1,8 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
+import { getLanguageOptions, getMessages, useSyncedUiLanguage } from "../i18n";
 import {
   getAudioWarmupReady,
-  LANGUAGES,
   startLiveInterpret,
   stopLiveInterpret,
   subtitleHide,
@@ -10,12 +10,16 @@ import {
 import type { SubtitleSegment } from "../types";
 
 export function SubtitleWindow() {
+  const [uiLang] = useSyncedUiLanguage();
+  const sub = getMessages(uiLang).subtitle;
+  const languages = getLanguageOptions(uiLang);
+
   const [running, setRunning] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [audioReady, setAudioReady] = useState(false);
   const [source, setSource] = useState<"loopback" | "mic">("loopback");
-  const [sourceLang, setSourceLang] = useState("en");
-  const [targetLang, setTargetLang] = useState("zh-CN");
+  const [sourceLang, setSourceLang] = useState(() => (uiLang === "en" ? "auto" : "en"));
+  const [targetLang, setTargetLang] = useState(() => (uiLang === "en" ? "en" : "zh-CN"));
   const [bilingual, setBilingual] = useState(true);
   const [fontSize, setFontSize] = useState<number>(() => {
     const saved = Number(localStorage.getItem("can_subtitle_font_size"));
@@ -26,6 +30,14 @@ export function SubtitleWindow() {
   const [errorMsg, setErrorMsg] = useState("");
   const [copied, setCopied] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const userChangedLangRef = useRef(false);
+
+  useEffect(() => {
+    if (!running && !userChangedLangRef.current) {
+      setSourceLang(uiLang === "en" ? "auto" : "en");
+      setTargetLang(uiLang === "en" ? "en" : "zh-CN");
+    }
+  }, [uiLang, running]);
 
   const adjustFontSize = (delta: number) => {
     setFontSize((prev) => {
@@ -169,7 +181,7 @@ export function SubtitleWindow() {
               boxShadow: running ? "0 0 8px #22c55e" : "none",
             }}
           />
-          <strong style={{ fontSize: 13 }}>CAN 同声传译</strong>
+          <strong style={{ fontSize: 13 }}>{sub.title}</strong>
           <div
             style={{
               width: 44,
@@ -178,7 +190,7 @@ export function SubtitleWindow() {
               background: "rgba(255,255,255,0.12)",
               overflow: "hidden",
             }}
-            title="实时音量电平"
+            title={sub.levelTitle}
           >
             <div
               style={{
@@ -190,10 +202,10 @@ export function SubtitleWindow() {
             />
           </div>
           {processing ? (
-            <span style={{ fontSize: 11, color: "#a3e635" }}>直译中...</span>
+            <span style={{ fontSize: 11, color: "#a3e635" }}>{sub.interpreting}</span>
           ) : (
             <span style={{ fontSize: 11, color: audioReady ? "#86efac" : "#fbbf24" }}>
-              {audioReady ? "已预热" : "预热中..."}
+              {audioReady ? sub.warmed : sub.warming}
             </span>
           )}
         </div>
@@ -214,22 +226,26 @@ export function SubtitleWindow() {
             disabled={running}
             onChange={(e) => setSource(e.target.value as "loopback" | "mic")}
             style={selectStyle}
-            title="收音来源"
+            title={sub.sourceTitle}
           >
-            <option value="loopback">系统声音</option>
-            <option value="mic">麦克风</option>
+            <option value="loopback">{sub.sourceSystem}</option>
+            <option value="mic">{sub.sourceMic}</option>
           </select>
 
           <select
             value={sourceLang}
             disabled={running}
-            onChange={(e) => setSourceLang(e.target.value)}
+            onChange={(e) => {
+              userChangedLangRef.current = true;
+              setSourceLang(e.target.value);
+            }}
             style={selectStyle}
-            title="预设收录语言（指定原语言可大幅提升识别准确率）"
+            title={sub.sourceLangTitle}
           >
-            {LANGUAGES.map((l) => (
+            {languages.map((l) => (
               <option key={l.code} value={l.code}>
-                收: {l.label}
+                {sub.sourceLangPrefix}
+                {l.label}
               </option>
             ))}
           </select>
@@ -237,15 +253,21 @@ export function SubtitleWindow() {
           <select
             value={targetLang}
             disabled={running}
-            onChange={(e) => setTargetLang(e.target.value)}
+            onChange={(e) => {
+              userChangedLangRef.current = true;
+              setTargetLang(e.target.value);
+            }}
             style={selectStyle}
-            title="翻译目标语言"
+            title={sub.targetLangTitle}
           >
-            {LANGUAGES.filter((l) => l.code !== "auto").map((l) => (
-              <option key={l.code} value={l.code}>
-                译: {l.label}
-              </option>
-            ))}
+            {languages
+              .filter((l) => l.code !== "auto")
+              .map((l) => (
+                <option key={l.code} value={l.code}>
+                  {sub.targetLangPrefix}
+                  {l.label}
+                </option>
+              ))}
           </select>
 
           <button
@@ -255,15 +277,15 @@ export function SubtitleWindow() {
               background: bilingual ? "rgba(34,197,94,0.22)" : "rgba(255,255,255,0.1)",
               color: bilingual ? "#86efac" : "#d4d4d8",
             }}
-            title="切换双语字幕 / 仅译文"
+            title={sub.bilingualTitle}
           >
-            {bilingual ? "双语" : "仅译"}
+            {bilingual ? sub.bilingualOn : sub.bilingualOff}
           </button>
 
           <button
             onClick={() => adjustFontSize(-2)}
             style={subtleBtnStyle}
-            title="缩小字幕字号"
+            title={sub.fontSmallerTitle}
           >
             A-
           </button>
@@ -273,7 +295,7 @@ export function SubtitleWindow() {
           <button
             onClick={() => adjustFontSize(2)}
             style={subtleBtnStyle}
-            title="放大字幕字号"
+            title={sub.fontLargerTitle}
           >
             A+
           </button>
@@ -291,7 +313,7 @@ export function SubtitleWindow() {
               cursor: "pointer",
             }}
           >
-            {running ? "停止" : "开始"}
+            {running ? sub.stopBtn : sub.startBtn}
           </button>
 
           <button
@@ -299,11 +321,11 @@ export function SubtitleWindow() {
             disabled={segments.length === 0}
             style={subtleBtnStyle}
           >
-            {copied ? "已复制" : "导出"}
+            {copied ? sub.copiedBtn : sub.exportBtn}
           </button>
 
           <button onClick={() => setSegments([])} style={subtleBtnStyle}>
-            清屏
+            {sub.clearBtn}
           </button>
 
           <button
@@ -316,7 +338,7 @@ export function SubtitleWindow() {
               cursor: "pointer",
               padding: "2px 5px",
             }}
-            title="关闭字幕条"
+            title={sub.closeTitle}
           >
             ✕
           </button>
@@ -344,9 +366,7 @@ export function SubtitleWindow() {
               lineHeight: 1.7,
             }}
           >
-            {running
-              ? "正在实时监听语音，流式双语字幕即将出现..."
-              : "先选择「收录语言（如 English / Deutsch）」和「目标语言」，点击「开始」即可实时显示双语字幕，右上角 A-/A+ 可随时调节字号。"}
+            {running ? sub.listeningHint : sub.idleHint}
           </div>
         ) : (
           segments.map((seg) => (
@@ -364,8 +384,14 @@ export function SubtitleWindow() {
               )}
               <div style={{ fontSize, fontWeight: 600, color: "#ffffff" }}>
                 {seg.translated_text || (
-                  <span style={{ color: "#a3e635", fontSize: Math.max(12, fontSize - 3), fontWeight: 400 }}>
-                    正在翻译...
+                  <span
+                    style={{
+                      color: "#a3e635",
+                      fontSize: Math.max(12, fontSize - 3),
+                      fontWeight: 400,
+                    }}
+                  >
+                    {sub.translatingSegment}
                   </span>
                 )}{" "}
                 {seg.duration_ms > 0 && (

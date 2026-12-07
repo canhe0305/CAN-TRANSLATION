@@ -59,14 +59,36 @@ textarea {
 .cans-titlebar[data-macos="true"] {
   flex: 0 0 28px;
   margin-bottom: 12px;
-  padding: 0 18px 0 76px;
+  padding: 0 8px 0 76px;
   gap: 16px;
+  transition: padding-left 0.18s ease, flex-basis 0.18s ease;
+}
+
+.cans-titlebar[data-macos="true"] .cans-icon-btn {
+  padding: 4px 9px;
+  line-height: 1.15;
+}
+
+.cans-titlebar[data-macos="true"] .cans-fullscreen-btn {
+  padding: 4px 6px;
+}
+
+.cans-titlebar[data-macos="true"][data-fullscreen="true"] {
+  flex: 0 0 38px;
+  margin-bottom: 6px;
+  padding: 0 10px 0 18px;
+}
+
+.cans-titlebar:not([data-macos="true"])[data-fullscreen="true"] {
+  flex: 0 0 48px;
+  padding: 0 20px;
 }
 
 .cans-titlebar[data-macos="true"] .cans-wordmark {
-  font-size: 15px;
-  letter-spacing: -0.4px;
+  font-size: 14.5px;
+  letter-spacing: -0.3px;
   line-height: 1;
+  transform: translateY(0.5px);
 }
 
 .cans-titlebar button,
@@ -510,4 +532,180 @@ textarea {
   resize: none;
   outline: none;
   background: var(--p-white);
+}
+
+/* First-run Welcome / Home Language Selection */
+.cans-welcome-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 32px 64px;
+  background:
+    radial-gradient(520px 360px at 44% 38%, rgba(56, 102, 168, 0.065), transparent 72%),
+    radial-gradient(520px 360px at 57% 40%, rgba(102, 136, 68, 0.075), transparent 72%);
+}
+
+.cans-welcome-stage {
+  width: min(560px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 40px;
+  animation: cansWelcomeFade 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes cansWelcomeFade {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.cans-welcome-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+}
+
+.cans-welcome-logo {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  margin-bottom: 4px;
+  filter: drop-shadow(0 12px 24px rgba(37, 46, 44, 0.14));
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.cans-welcome-wordmark {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.28em;
+  text-indent: 0.28em;
+  color: var(--p-cans-muted);
+  text-transform: uppercase;
+}
+
+.cans-welcome-tagline {
+  margin: 0;
+  font-family: "Iowan Old Style", "New York", "Palatino Linotype", Georgia, "Songti SC", serif;
+  font-size: clamp(24px, 3.2vw, 31px);
+  font-weight: 400;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: #1f211e;
+}
+
+.cans-welcome-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cans-lang-pill {
+  min-width: 144px;
+  height: 44px;
+  padding: 0 24px;
+  border-radius: 999px;
+  border: 1px solid rgba(37, 39, 36, 0.14);
+  background: rgba(253, 253, 252, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--p-cans-ink);
+  font-size: 14.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition:
+    background 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cans-lang-pill:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.cans-lang-pill.primary {
+  background: #252724;
+  border-color: #252724;
+  color: #fdfdfc;
+  box-shadow: 0 10px 24px rgba(37, 39, 36, 0.16);
+}
+
+.cans-lang-pill:focus-visible {
+  outline: 2px solid var(--p-cans-accent);
+  outline-offset: 3px;
+}
+
+.cans-lang-pill:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.cans-lang-pill-arrow {
+  font-size: 14px;
+  opacity: 0.55;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.cans-lang-pill.primary .cans-lang-pill-arrow {
+  opacity: 0.85;
+}
+
+.cans-lang-pill:hover:not(:disabled) .cans-lang-pill-arrow {
+  transform: translateX(3px);
+  opacity: 1;
+}
+
+/* Segmented UI language switcher in Settings */
+.cans-lang-switch {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--p-cans-soft);
+  border: 1px solid var(--p-cans-border);
+  gap: 3px;
+}
+
+.cans-lang-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--p-cans-muted);
+  padding: 6px 14px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.cans-lang-switch button.active {
+  background: var(--p-cans-paper);
+  color: var(--p-cans-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+@media (max-width: 480px) {
+  .cans-welcome-grid {
+    grid-template-columns: 1fr;
+  }
 }

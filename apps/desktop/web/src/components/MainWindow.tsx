@@ -1,19 +1,29 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  detectSystemUiLanguage,
+  getLanguageOptions,
+  getMessages,
+  getTranslationModes,
+  localizeCloudProviderName,
+  normalizeUiLanguage,
+  useSyncedUiLanguage,
+} from "../i18n";
+import {
   appClose,
+  appIsFullscreen,
   appMinimize,
+  appToggleFullscreen,
   appToggleMaximize,
   cancelTranslation,
   getDeviceAndProviders,
   getSettingsSnapshot,
   getWarmupStatus,
-  LANGUAGES,
   listCloudProviderProfiles,
   listModels,
-  MODES,
   openSubtitleWindow,
   saveGeneralSettings,
+  setUiLanguage,
   startScreenshotSnip,
   startTranslation,
   switchToQuickFromMain,
@@ -26,13 +36,20 @@ import type {
   HistoryRecord,
   ModelInfo,
   TranslationMode,
+  UiLanguage,
   WarmupStatus,
 } from "../types";
 import { SettingsModal, type SettingsTabId } from "./SettingsModal";
+import { WelcomeView } from "./WelcomeView";
 
 export function MainWindow() {
+  const [uiLang, setUiLang] = useSyncedUiLanguage();
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [welcomeForced, setWelcomeForced] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
   const [sourceLang, setSourceLang] = useState("auto");
-  const [targetLang, setTargetLang] = useState("zh-CN");
+  const [targetLang, setTargetLang] = useState(() => (uiLang === "en" ? "en" : "zh-CN"));
   const [detectedLabel, setDetectedLabel] = useState<string | null>(null);
 
   const [sourceText, setSourceText] = useState("");
@@ -60,6 +77,11 @@ export function MainWindow() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("general");
 
   const activeReqRef = useRef<string | null>(null);
+  const targetLangInitializedRef = useRef(false);
+
+  const m = getMessages(uiLang).main;
+  const languages = getLanguageOptions(uiLang);
+  const modes = getTranslationModes(uiLang);
 
   const openSettingsTab = (tab: SettingsTabId) => {
     setSettingsInitialTab(tab);
@@ -86,13 +108,27 @@ export function MainWindow() {
       setProviderId(snap.default_provider);
       setModelId(snap.default_model);
       setMode(snap.default_mode);
+      if (!targetLangInitializedRef.current) {
+        targetLangInitializedRef.current = true;
+        const resolvedUi = snap.onboarding_completed
+          ? normalizeUiLanguage(snap.ui_language)
+          : detectSystemUiLanguage();
+        setUiLang(resolvedUi);
+        setTargetLang(snap.default_target_lang || (resolvedUi === "en" ? "en" : "zh-CN"));
+      }
     } catch {
       // Browser preview fallback without Tauri runtime
+    } finally {
+      setSettingsLoaded(true);
     }
   }, []);
 
   useEffect(() => {
     void refreshState();
+    void appIsFullscreen()
+      .then((fs) => setIsFullscreen(fs))
+      .catch(() => {});
+
     const unlistenText = listen<{ text: string; translated?: string }>("main:load-text", (ev) => {
       if (ev.payload.text !== undefined) setSourceText(ev.payload.text);
       if (ev.payload.translated !== undefined) setTranslatedText(ev.payload.translated);
@@ -100,11 +136,73 @@ export function MainWindow() {
     const unlistenWarmup = listen<WarmupStatus>("litert:warmup", (ev) => {
       setWarmup(ev.payload);
     });
+    const unlistenFullscreen = listen<boolean>("main:fullscreen", (ev) => {
+      setIsFullscreen(Boolean(ev.payload));
+    });
     return () => {
       void unlistenText.then((fn) => fn());
       void unlistenWarmup.then((fn) => fn());
+      void unlistenFullscreen.then((fn) => fn());
     };
   }, [refreshState]);
+
+  const handleConfirmWelcome = async (lang: UiLanguage) => {
+    setUiLang(lang);
+    const nextTarget = lang === "en" ? "en" : "zh-CN";
+    setTargetLang(nextTarget);
+    if (sourceLang === nextTarget) {
+      setSourceLang("auto");
+    }
+    try {
+      await setUiLanguage({
+        language: lang,
+        completeOnboarding: true,
+        updateDefaultTarget: true,
+      });
+    } catch {
+      // Browser preview fallback
+    }
+    setWelcomeForced(false);
+    setSettings((prev) =>
+      prev
+        ? {
+            ...prev,
+            ui_language: lang,
+            onboarding_completed: true,
+            default_target_lang: nextTarget,
+          }
+        : prev,
+    );
+    void refreshState();
+  };
+
+  const handleUiLanguageChange = async (lang: UiLanguage) => {
+    setUiLang(lang);
+    const nextTarget = lang === "en" ? "en" : "zh-CN";
+    setTargetLang(nextTarget);
+    if (sourceLang === nextTarget) {
+      setSourceLang("auto");
+    }
+    try {
+      await setUiLanguage({
+        language: lang,
+        completeOnboarding: true,
+        updateDefaultTarget: true,
+      });
+    } catch {
+      // Browser preview fallback
+    }
+    setSettings((prev) =>
+      prev
+        ? {
+            ...prev,
+            ui_language: lang,
+            onboarding_completed: true,
+            default_target_lang: nextTarget,
+          }
+        : prev,
+    );
+  };
 
   const handleTranslate = useCallback(async () => {
     if (!sourceText.trim()) return;
@@ -138,7 +236,7 @@ export function MainWindow() {
             setTranslating(false);
             activeReqRef.current = null;
           } else if (ev.event === "failed") {
-            setErrorBanner(`${ev.payload.message}（${ev.payload.suggestion}）`);
+            setErrorBanner(`${ev.payload.message} (${ev.payload.suggestion})`);
             setTranslating(false);
             activeReqRef.current = null;
           } else if (ev.event === "cancelled") {
@@ -186,7 +284,7 @@ export function MainWindow() {
 
   const activeProviderStatus = providers.find((p) => p.provider_id === providerId);
   const isOnline = activeProviderStatus?.reachable ?? true;
-  const activeModeInfo = MODES.find((m) => m.id === mode) ?? MODES[0];
+  const activeModeInfo = modes.find((item) => item.id === mode) ?? modes[0];
 
   const persistSelection = async (
     nextProvider: string,
@@ -222,18 +320,19 @@ export function MainWindow() {
       engineOptions.push({ value: key, label });
     }
   };
-  for (const m of litertModels) {
-    addOpt("litert", m.id, `LiteRT · ${m.id}`);
+  for (const item of litertModels) {
+    addOpt("litert", item.id, `LiteRT · ${item.id}`);
   }
   if (litertModels.length === 0) {
-    addOpt("litert", "gemma-4-E2B-it.litertlm", "LiteRT · Gemma 4 E2B (内置)");
+    addOpt("litert", "gemma-4-E2B-it.litertlm", `LiteRT · Gemma 4 E2B (${m.builtinSuffix})`);
   }
-  for (const m of ollamaModels) {
-    addOpt("ollama", m.id, `Ollama · ${m.id}`);
+  for (const item of ollamaModels) {
+    addOpt("ollama", item.id, `Ollama · ${item.id}`);
   }
   for (const p of cloudProfiles) {
     if (p.verified && p.has_key) {
-      addOpt(p.id, p.model, `${p.name} · ${p.model}`);
+      const displayName = localizeCloudProviderName(p.id, p.name, uiLang);
+      addOpt(p.id, p.model, `${displayName} · ${p.model}`);
     }
   }
   addOpt(providerId, modelId, `${providerId} · ${modelId}`);
@@ -241,6 +340,20 @@ export function MainWindow() {
   const isMac =
     typeof navigator !== "undefined" &&
     /Mac/i.test(navigator.platform || navigator.userAgent);
+
+  useEffect(() => {
+    if (isMac) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "F11") {
+        e.preventDefault();
+        void appToggleFullscreen()
+          .then((next) => setIsFullscreen(next))
+          .catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isMac]);
   const snipShortcut = isMac ? "⌘⇧S" : "Ctrl+Alt+S";
   const formatShortcut = (sc?: string) => {
     if (!sc || !isMac) return sc;
@@ -251,13 +364,22 @@ export function MainWindow() {
       .replace(/Control\+|Ctrl\+/gi, "⌃");
   };
 
+  const showWelcome =
+    settingsLoaded && (welcomeForced || (settings !== null && !settings.onboarding_completed));
+
   return (
-    <div className="cans-shell" data-macos={isMac ? "true" : undefined}>
+    <div
+      className="cans-shell"
+      data-macos={isMac ? "true" : undefined}
+      data-fullscreen={isFullscreen ? "true" : undefined}
+    >
       <header
         className="cans-titlebar"
         data-macos={isMac ? "true" : undefined}
+        data-fullscreen={isFullscreen ? "true" : undefined}
         data-tauri-drag-region
         onDoubleClick={(e) => {
+          if (isMac && isFullscreen) return;
           if (
             e.target === e.currentTarget ||
             (e.target as HTMLElement)?.classList?.contains("cans-titlebar")
@@ -266,62 +388,96 @@ export function MainWindow() {
           }
         }}
       >
-        <span className="cans-wordmark">CAN TRANSLATE</span>
+        {!showWelcome && <span className="cans-wordmark">CAN TRANSLATE</span>}
         <div className="cans-header-actions">
+          {!showWelcome && (
+            <>
+              <button
+                className="cans-icon-btn"
+                title={m.snipTitle(snipShortcut)}
+                onClick={() => void startScreenshotSnip()}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4 8V6a2 2 0 0 1 2-2h2" />
+                  <path d="M16 4h2a2 2 0 0 1 2 2v2" />
+                  <path d="M20 16v2a2 2 0 0 1-2 2h-2" />
+                  <path d="M8 20H6a2 2 0 0 1-2-2v-2" />
+                  <rect x="8" y="9" width="8" height="6" rx="1" />
+                </svg>
+                {m.snipBtn}
+              </button>
+              <button
+                className="cans-icon-btn"
+                title={m.liveTitle}
+                onClick={() => void openSubtitleWindow()}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="9" y="2" width="6" height="11" rx="3" />
+                  <path d="M5 10a7 7 0 0 0 14 0" />
+                  <line x1="12" y1="17" x2="12" y2="21" />
+                  <line x1="8" y1="21" x2="16" y2="21" />
+                </svg>
+                {m.liveBtn}
+              </button>
+              <button
+                className="cans-icon-btn"
+                title={
+                  settings?.shortcut_registered
+                    ? m.miniTitleRegistered(formatShortcut(settings.shortcut) || settings.shortcut)
+                    : m.miniTitleConflict(settings?.shortcut_error || m.checkConflict)
+                }
+                onClick={() => void switchToQuickFromMain(sourceText.trim() || undefined)}
+              >
+                <span
+                  className={`cans-dot ${settings?.shortcut_registered ? "" : "offline"}`}
+                  style={{ display: "inline-block" }}
+                />
+                {m.miniBtn}
+                {settings ? ` (${formatShortcut(settings.shortcut)})` : ""}
+              </button>
+              <button className="cans-icon-btn" onClick={() => openSettingsTab("general")}>
+                {m.settingsBtn}
+              </button>
+            </>
+          )}
+
           <button
-            className="cans-icon-btn"
-            title={`框选屏幕任意区域进行离线 OCR 识别并即时翻译（快捷键 ${snipShortcut}）`}
-            onClick={() => void startScreenshotSnip()}
+            className="cans-icon-btn cans-fullscreen-btn"
+            style={isMac ? undefined : { padding: "6px 8px" }}
+            title={isFullscreen ? m.exitFullscreen(isMac) : m.enterFullscreen(isMac)}
+            aria-label={isFullscreen ? m.exitFullscreen(isMac) : m.enterFullscreen(isMac)}
+            onClick={() => {
+              void appToggleFullscreen()
+                .then((next) => setIsFullscreen(next))
+                .catch(() => {});
+            }}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M4 8V6a2 2 0 0 1 2-2h2" />
-              <path d="M16 4h2a2 2 0 0 1 2 2v2" />
-              <path d="M20 16v2a2 2 0 0 1-2 2h-2" />
-              <path d="M8 20H6a2 2 0 0 1-2-2v-2" />
-              <rect x="8" y="9" width="8" height="6" rx="1" />
-            </svg>
-            截屏翻译
+            {isFullscreen ? (
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="4 14 10 14 10 20" />
+                <polyline points="20 10 14 10 14 4" />
+                <line x1="14" y1="10" x2="21" y2="3" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+            ) : (
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="15 3 21 3 21 9" />
+                <polyline points="9 21 3 21 3 15" />
+                <line x1="21" y1="3" x2="14" y2="10" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+            )}
           </button>
-          <button
-            className="cans-icon-btn"
-            title="打开悬浮双语同声传译字幕条（支持系统声音内录与麦克风，纯离线 Gemma 4 音频直译）"
-            onClick={() => void openSubtitleWindow()}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="9" y="2" width="6" height="11" rx="3" />
-              <path d="M5 10a7 7 0 0 0 14 0" />
-              <line x1="12" y1="17" x2="12" y2="21" />
-              <line x1="8" y1="21" x2="16" y2="21" />
-            </svg>
-            同声传译
-          </button>
-          <button
-            className="cans-icon-btn"
-            title={
-              settings?.shortcut_registered
-                ? `切换到迷你悬浮条（快捷键 ${settings.shortcut} 随时呼出，失焦自动收起）`
-                : `切换到迷你悬浮条（全局快捷键未生效：${settings?.shortcut_error || "请检查冲突"}）`
-            }
-            onClick={() => void switchToQuickFromMain(sourceText.trim() || undefined)}
-          >
-            <span
-              className={`cans-dot ${settings?.shortcut_registered ? "" : "offline"}`}
-              style={{ display: "inline-block" }}
-            />
-            迷你模式{settings ? ` (${formatShortcut(settings.shortcut)})` : ""}
-          </button>
-          <button className="cans-icon-btn" onClick={() => openSettingsTab("general")}>
-            设置
-          </button>
+
           {!isMac && (
             <div className="cans-window-controls">
-              <button title="最小化" onClick={() => void appMinimize()}>
+              <button title={m.minimize} onClick={() => void appMinimize()}>
                 &#x2013;
               </button>
-              <button title="最大化" onClick={() => void appToggleMaximize()}>
+              <button title={m.maximize} onClick={() => void appToggleMaximize()}>
                 &#x25A1;
               </button>
-              <button className="close" title="关闭" onClick={() => void appClose()}>
+              <button className="close" title={m.close} onClick={() => void appClose()}>
                 &#x2715;
               </button>
             </div>
@@ -329,255 +485,280 @@ export function MainWindow() {
         </div>
       </header>
 
-      <main className="cans-main">
-        <div className="cans-lang-bar">
-          <select
-            className="cans-select"
-            value={sourceLang}
-            onChange={(e) => setSourceLang(e.target.value)}
-          >
-            {LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.label}
-                {l.code === "auto" && detectedLabel ? ` (${detectedLabel})` : ""}
-              </option>
-            ))}
-          </select>
-
-          <button
-            className="cans-swap-btn"
-            title="互换语言"
-            disabled={sourceLang === "auto"}
-            onClick={handleSwap}
-          >
-            ⇄
-          </button>
-
-          <select
-            className="cans-select"
-            value={targetLang}
-            onChange={(e) => setTargetLang(e.target.value)}
-          >
-            {LANGUAGES.filter((l) => l.code !== "auto").map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {errorBanner && (
-          <div className="cans-status-banner">
-            <span>{errorBanner}</span>
-            <button
-              className="cans-icon-btn"
-              onClick={() => setSettingsOpen(true)}
-            >
-              检查模型与设置
-            </button>
-          </div>
-        )}
-
-        <section className="cans-panes">
-          <div className="cans-pane">
-            <div className="cans-pane-head">
-              <span>原文</span>
-              <span>{sourceText.length} 字符</span>
-            </div>
-            <textarea
-              className="cans-textarea"
-              placeholder="输入或粘贴待翻译文本（Ctrl+Enter 翻译）..."
-              value={sourceText}
-              onChange={(e) => setSourceText(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                  e.preventDefault();
-                  void handleTranslate();
-                }
-              }}
-            />
-            <div className="cans-pane-foot">
-              <button
-                className="cans-icon-btn"
-                onClick={async () => {
-                  const text = await navigator.clipboard.readText();
-                  if (text) setSourceText(text);
-                }}
-              >
-                粘贴并填入
-              </button>
-              <button
-                className="cans-icon-btn"
-                onClick={() => {
-                  setSourceText("");
-                  setTranslatedText("");
-                  setErrorBanner(null);
-                }}
-              >
-                清空
-              </button>
-            </div>
-          </div>
-
-          <div className="cans-pane">
-            <div className="cans-pane-head">
-              <span>译文（可直接编辑）</span>
-              <span>
-                {durationMs !== null
-                  ? durationMs === 0
-                    ? "0 ms (缓存秒出)"
-                    : `${durationMs} ms`
-                  : ""}
-              </span>
-            </div>
-            <textarea
-              className="cans-textarea"
-              placeholder={translating ? "正在流式生成译文..." : "译文将在此显示"}
-              value={translatedText}
-              onChange={(e) => setTranslatedText(e.target.value)}
-            />
-            <div className="cans-pane-foot">
-              <span style={{ fontSize: 12 }}>
-                {translating ? "流式输出中..." : "忠实语义 · 代码与链接自动保护"}
-              </span>
-              <button
-                className="cans-icon-btn"
-                disabled={!translatedText}
-                onClick={async () => {
-                  await navigator.clipboard.writeText(translatedText);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1200);
-                }}
-              >
-                {copied ? "已复制" : "复制译文"}
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <footer className="cans-bottom-bar">
-          <div className="cans-controls-left">
-            <label
-              style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--p-cans-muted)" }}
-              title={activeModeInfo.desc}
-            >
-              <span>风格</span>
-              <select
-                className="cans-select"
-                style={{ padding: "5px 10px", fontSize: 12 }}
-                value={mode}
-                title={activeModeInfo.desc}
-                onChange={(e) => {
-                  void persistSelection(providerId, modelId, e.target.value as TranslationMode);
-                }}
-              >
-                {MODES.map((m) => (
-                  <option key={m.id} value={m.id} title={m.desc}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <span
-              className="cans-pill"
-              title={
-                providerId === "litert" && warmup?.detail
-                  ? warmup.detail
-                  : "当前生效引擎与模型（与设置实时同步）；点击进入配置"
-              }
-              onClick={() =>
-                openSettingsTab(
-                  providerId === "openai" || providerId === "anthropic" ? "providers" : "models",
-                )
-              }
-              style={{ cursor: "pointer" }}
-            >
-              <span
-                className={`cans-dot ${
-                  providerId === "litert"
-                    ? warmup?.status === "ready"
-                      ? ""
-                      : "offline"
-                    : isOnline
-                      ? ""
-                      : "offline"
-                }`}
-              />
-              {providerId === "litert"
-                ? warmup?.status === "warming"
-                  ? "预热显存中..."
-                  : warmup?.status === "ready"
-                    ? "已常驻显存"
-                    : warmup?.status === "error"
-                      ? "预热失败"
-                      : isOnline
-                        ? "就绪"
-                        : "未就绪"
-                : isOnline
-                  ? "就绪"
-                  : "未就绪"}
-            </span>
-
+      {!settingsLoaded ? (
+        <main className="cans-welcome-wrap" />
+      ) : showWelcome ? (
+        <WelcomeView
+          initialLanguage={uiLang}
+          onPreviewLanguage={(lang) => setUiLang(lang)}
+          onConfirm={handleConfirmWelcome}
+        />
+      ) : (
+        <main className="cans-main">
+          <div className="cans-lang-bar">
             <select
               className="cans-select"
-              style={{ padding: "5px 10px", fontSize: 12, maxWidth: 280 }}
-              value={`${providerId}::${modelId}`}
-              title="切换当前使用的本地模型或云端 API（自动同步到全局设置与悬浮窗）"
-              onChange={(e) => {
-                const [nextProv, nextModel] = e.target.value.split("::");
-                if (nextProv && nextModel) {
-                  void persistSelection(nextProv, nextModel, mode);
-                }
-              }}
+              value={sourceLang}
+              onChange={(e) => setSourceLang(e.target.value)}
             >
-              {engineOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
+              {languages.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.label}
+                  {l.code === "auto" && detectedLabel ? ` (${detectedLabel})` : ""}
                 </option>
               ))}
             </select>
+
+            <button
+              className="cans-swap-btn"
+              title={m.swapTitle}
+              disabled={sourceLang === "auto"}
+              onClick={handleSwap}
+            >
+              ⇄
+            </button>
+
+            <select
+              className="cans-select"
+              value={targetLang}
+              onChange={(e) => setTargetLang(e.target.value)}
+            >
+              {languages
+                .filter((l) => l.code !== "auto")
+                .map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.label}
+                  </option>
+                ))}
+            </select>
           </div>
 
-          <div className="cans-controls-right" style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 5,
-                fontSize: 12,
-                color: "var(--p-cans-muted)",
-                cursor: "pointer",
-              }}
-              title="开启后输入或粘贴停顿 0.38 秒自动开始流式翻译（类 DeepL 体验）"
-            >
-              <input
-                type="checkbox"
-                checked={liveTyping}
-                onChange={(e) => setLiveTyping(e.target.checked)}
+          {errorBanner && (
+            <div className="cans-status-banner">
+              <span>{errorBanner}</span>
+              <button className="cans-icon-btn" onClick={() => setSettingsOpen(true)}>
+                {m.checkSettingsBtn}
+              </button>
+            </div>
+          )}
+
+          <section className="cans-panes">
+            <div className="cans-pane">
+              <div className="cans-pane-head">
+                <span>{m.sourceHeader}</span>
+                <span>{m.charsCount(sourceText.length)}</span>
+              </div>
+              <textarea
+                className="cans-textarea"
+                placeholder={m.sourcePlaceholder(isMac)}
+                value={sourceText}
+                onChange={(e) => setSourceText(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    void handleTranslate();
+                  }
+                }}
               />
-              边打边译
-            </label>
-            {translating ? (
-              <button className="cans-btn cans-btn-danger" onClick={() => void handleCancel()}>
-                取消翻译
-              </button>
-            ) : (
-              <button
-                className="cans-btn cans-btn-primary"
-                disabled={!sourceText.trim()}
-                onClick={() => void handleTranslate()}
+              <div className="cans-pane-foot">
+                <button
+                  className="cans-icon-btn"
+                  onClick={async () => {
+                    const text = await navigator.clipboard.readText();
+                    if (text) setSourceText(text);
+                  }}
+                >
+                  {m.pasteBtn}
+                </button>
+                <button
+                  className="cans-icon-btn"
+                  onClick={() => {
+                    setSourceText("");
+                    setTranslatedText("");
+                    setErrorBanner(null);
+                  }}
+                >
+                  {m.clearBtn}
+                </button>
+              </div>
+            </div>
+
+            <div className="cans-pane">
+              <div className="cans-pane-head">
+                <span>{m.targetHeader}</span>
+                <span>
+                  {durationMs !== null
+                    ? durationMs === 0
+                      ? m.cachedHit
+                      : `${durationMs} ms`
+                    : ""}
+                </span>
+              </div>
+              <textarea
+                className="cans-textarea"
+                placeholder={translating ? m.streamingPlaceholder : m.targetPlaceholder}
+                value={translatedText}
+                onChange={(e) => setTranslatedText(e.target.value)}
+              />
+              <div className="cans-pane-foot">
+                <span style={{ fontSize: 12 }}>
+                  {translating ? m.streamingFoot : m.protectedFoot}
+                </span>
+                <button
+                  className="cans-icon-btn"
+                  disabled={!translatedText}
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(translatedText);
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1200);
+                  }}
+                >
+                  {copied ? m.copiedBtn : m.copyBtn}
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <footer className="cans-bottom-bar">
+            <div className="cans-controls-left">
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 12,
+                  color: "var(--p-cans-muted)",
+                }}
+                title={activeModeInfo.desc}
               >
-                翻译
-              </button>
-            )}
-          </div>
-        </footer>
-      </main>
+                <span>{m.styleLabel}</span>
+                <select
+                  className="cans-select"
+                  style={{ padding: "5px 10px", fontSize: 12 }}
+                  value={mode}
+                  title={activeModeInfo.desc}
+                  onChange={(e) => {
+                    void persistSelection(providerId, modelId, e.target.value as TranslationMode);
+                  }}
+                >
+                  {modes.map((item) => (
+                    <option key={item.id} value={item.id} title={item.desc}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <span
+                className="cans-pill"
+                title={
+                  providerId === "litert" && warmup
+                    ? warmup.status === "ready" && warmup.duration_ms !== undefined && warmup.duration_ms !== null
+                      ? m.warmupReadyDetail(warmup.duration_ms)
+                      : warmup.status === "warming"
+                        ? m.warmupWarming
+                        : warmup.detail || m.enginePillTitle
+                    : m.enginePillTitle
+                }
+                onClick={() =>
+                  openSettingsTab(
+                    providerId === "litert" || providerId === "ollama" ? "models" : "providers",
+                  )
+                }
+                style={{ cursor: "pointer" }}
+              >
+                <span
+                  className={`cans-dot ${
+                    providerId === "litert"
+                      ? warmup?.status === "ready"
+                        ? ""
+                        : "offline"
+                      : isOnline
+                        ? ""
+                        : "offline"
+                  }`}
+                />
+                {providerId === "litert"
+                  ? warmup?.status === "warming"
+                    ? m.warmupWarming
+                    : warmup?.status === "ready"
+                      ? m.warmupReady
+                      : warmup?.status === "error"
+                        ? m.warmupError
+                        : isOnline
+                          ? m.statusReady
+                          : m.statusOffline
+                  : isOnline
+                    ? m.statusReady
+                    : m.statusOffline}
+              </span>
+
+              <select
+                className="cans-select"
+                style={{ padding: "5px 10px", fontSize: 12, maxWidth: 280 }}
+                value={`${providerId}::${modelId}`}
+                title={m.engineSelectTitle}
+                onChange={(e) => {
+                  const [nextProv, nextModel] = e.target.value.split("::");
+                  if (nextProv && nextModel) {
+                    void persistSelection(nextProv, nextModel, mode);
+                  }
+                }}
+              >
+                {engineOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="cans-controls-right" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 5,
+                  fontSize: 12,
+                  color: "var(--p-cans-muted)",
+                  cursor: "pointer",
+                }}
+                title={m.liveTypingTitle}
+              >
+                <input
+                  type="checkbox"
+                  checked={liveTyping}
+                  onChange={(e) => setLiveTyping(e.target.checked)}
+                />
+                {m.liveTypingLabel}
+              </label>
+              {translating ? (
+                <button className="cans-btn cans-btn-danger" onClick={() => void handleCancel()}>
+                  {m.cancelBtn}
+                </button>
+              ) : (
+                <button
+                  className="cans-btn cans-btn-primary"
+                  disabled={!sourceText.trim()}
+                  onClick={() => void handleTranslate()}
+                >
+                  {m.translateBtn}
+                </button>
+              )}
+            </div>
+          </footer>
+        </main>
+      )}
 
       <SettingsModal
         open={settingsOpen}
         initialTab={settingsInitialTab}
+        uiLang={uiLang}
+        onUiLanguageChange={handleUiLanguageChange}
+        onOpenWelcome={() => {
+          setSettingsOpen(false);
+          setWelcomeForced(true);
+        }}
         onClose={() => setSettingsOpen(false)}
         device={device}
         providers={providers}

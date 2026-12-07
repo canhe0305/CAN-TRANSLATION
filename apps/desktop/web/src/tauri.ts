@@ -58,8 +58,28 @@ export function appToggleMaximize(): Promise<void> {
   return invoke("app_toggle_maximize");
 }
 
+export function appIsFullscreen(): Promise<boolean> {
+  return invoke("app_is_fullscreen");
+}
+
+export function appToggleFullscreen(): Promise<boolean> {
+  return invoke("app_toggle_fullscreen");
+}
+
 export function appClose(): Promise<void> {
   return invoke("app_close");
+}
+
+export function setUiLanguage(params: {
+  language: "zh-CN" | "en";
+  completeOnboarding?: boolean;
+  updateDefaultTarget?: boolean;
+}): Promise<"zh-CN" | "en"> {
+  return invoke("set_ui_language", {
+    language: params.language,
+    completeOnboarding: params.completeOnboarding ?? false,
+    updateDefaultTarget: params.updateDefaultTarget ?? false,
+  });
 }
 
 export function quickHide(): Promise<void> {

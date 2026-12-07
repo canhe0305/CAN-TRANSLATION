@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
+import { getMessages, useSyncedUiLanguage } from "../i18n";
 import {
   cancelScreenshotSnip,
   completeScreenshotSnip,
@@ -20,6 +21,9 @@ interface SelectionRect {
 }
 
 export function SnipWindow() {
+  const [uiLang] = useSyncedUiLanguage();
+  const sn = getMessages(uiLang).snip;
+
   const [imageUrl, setImageUrl] = useState<string>("");
   const [startPt, setStartPt] = useState<Point | null>(null);
   const [currPt, setCurrPt] = useState<Point | null>(null);
@@ -211,7 +215,7 @@ export function SnipWindow() {
             }}
           />
 
-          {/* WeChat-style in-place translated text overlay directly on top of each OCR line */}
+          {/* In-place translated text overlay directly on top of each OCR line */}
           {!showOriginal &&
             boxes.map((b, idx) => {
               const pxH = Math.max(18, b.h * activeRect.height);
@@ -247,7 +251,7 @@ export function SnipWindow() {
         </div>
       )}
 
-      {/* Floating WeChat-style mini toolbar right below the selected region */}
+      {/* Floating mini toolbar right below the selected region */}
       {lockedRect && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
@@ -270,7 +274,7 @@ export function SnipWindow() {
         >
           {busy ? (
             <span style={{ fontSize: 12, color: "#a3e635", padding: "0 6px" }}>
-              原位识别翻译中...
+              {sn.translating}
             </span>
           ) : (
             <>
@@ -281,19 +285,19 @@ export function SnipWindow() {
                 }}
                 onClick={() => setShowOriginal((v) => !v)}
               >
-                {showOriginal ? "看译文" : "对照原文"}
+                {showOriginal ? sn.showTranslated : sn.showOriginal}
               </button>
               <button style={toolbarBtn} onClick={() => void handleCopyAll()}>
-                {copied ? "已复制" : "复制译文"}
+                {copied ? sn.copiedBtn : sn.copyBtn}
               </button>
               <button style={toolbarBtn} onClick={resetSelection}>
-                重选
+                {sn.reselectBtn}
               </button>
               <button
                 style={{ ...toolbarBtn, background: "#dc2626" }}
                 onClick={() => void cancelScreenshotSnip()}
               >
-                完成 (Esc)
+                {sn.doneBtn}
               </button>
             </>
           )}
@@ -316,9 +320,7 @@ export function SnipWindow() {
             pointerEvents: "none",
           }}
         >
-          {errorMsg
-            ? `提示：${errorMsg}（请重新框选或按 Esc 退出）`
-            : "拖动鼠标框选屏幕区域 · 松手原位直接覆盖译文 · 右键或 Esc 退出"}
+          {errorMsg ? sn.errorBanner(errorMsg) : sn.guideBanner}
         </div>
       )}
     </div>

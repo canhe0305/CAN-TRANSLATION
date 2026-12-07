@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>CAN TRANSLATE 需要访问麦克风以提供离线实时同声传译。</string>
+  <string>CAN TRANSLATE needs microphone access for offline live interpretation. / CAN TRANSLATE 需要访问麦克风以提供离线实时同声传译。</string>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>CAN TRANSLATE 需要录制系统音频以提供离线实时同声传译。</string>
+  <string>CAN TRANSLATE needs screen recording permission for screenshot OCR and system audio capture. / CAN TRANSLATE 需要屏幕录制权限以提供截屏翻译与系统音频同声传译。</string>
 </dict>
 </plist>

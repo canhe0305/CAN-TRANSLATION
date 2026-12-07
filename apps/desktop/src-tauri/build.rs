@@ -7,9 +7,11 @@ fn main() {
     {
         println!("cargo:rerun-if-changed=src/macos_audio.m");
         println!("cargo:rerun-if-changed=src/macos_screen_ocr.m");
+        println!("cargo:rerun-if-changed=src/macos_window.m");
         cc::Build::new()
             .file("src/macos_audio.m")
             .file("src/macos_screen_ocr.m")
+            .file("src/macos_window.m")
             .flag("-fobjc-arc")
             .compile("can_translate_macos_native");
         println!("cargo:rustc-link-lib=framework=Foundation");
