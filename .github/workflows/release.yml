@@ -103,7 +103,7 @@ jobs:
         working-directory: apps/desktop/src-tauri
         env:
           TAURI_BUNDLER_DMG_IGNORE_CI: "true"
-        run: npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --features custom-protocol
+        run: npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --features custom-protocol --verbose
 
       - name: Embed cantranslate CLI into macOS .app bundle
         if: matrix.platform == 'macos-latest'
