@@ -16,7 +16,7 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
 @property(nonatomic, assign) CanAudioErrorCallback onErr;
 @property(nonatomic, assign) void *ctx;
 @property(nonatomic, assign) BOOL isMic;
-@property(nonatomic, strong) SCStream *scStream;
+@property(nonatomic, strong) SCStream *scStream API_AVAILABLE(macos(12.3));
 @property(nonatomic, strong) AVAudioEngine *audioEngine;
 @property(nonatomic, strong) dispatch_queue_t audioQueue;
 @end
@@ -352,13 +352,13 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
         [self.audioEngine stop];
         self.audioEngine = nil;
     }
-    if (self.scStream) {
-        if (@available(macOS 13.0, *)) {
+    if (@available(macOS 13.0, *)) {
+        if (self.scStream) {
             [self.scStream stopCaptureWithCompletionHandler:^(NSError *err) {
                 (void)err;
             }];
+            self.scStream = nil;
         }
-        self.scStream = nil;
     }
 }
 
