@@ -1,13 +1,16 @@
 use can_protocol::{
-    now_ms, register_app, write_runtime_lease, AppManifest, CanEnvelope, DetectApiRequest,
-    DetectApiResponse, HealthApiResponse, RuntimeLease, TranslateApiRequest, TranslateApiResponse,
-    APP_ID_TRANSLATE, DEFAULT_TRANSLATE_PORT, PROTOCOL_VERSION,
+    can_home_dir, now_ms, register_app, write_runtime_lease, AppManifest, CanEnvelope,
+    DetectApiRequest, DetectApiResponse, HealthApiResponse, RuntimeLease, TranslateApiRequest,
+    TranslateApiResponse, APP_ID_TRANSLATE, DEFAULT_TRANSLATE_PORT, PROTOCOL_VERSION,
 };
 use can_translate_core::{
     detect_language, Language, TranslationEvent, TranslationMode, TranslationRequest,
     TranslationService,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 use tauri::Manager;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -19,8 +22,93 @@ use crate::AppState;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MiB per translation request
 
+pub const NATIVE_HOST_NAME: &str = "app.can.translate";
+pub const CAN_EXTENSION_ID: &str = "hodhmahfbnkcfhiiacbdkpbhoodpjicd";
+const SETTING_LOCAL_API_ENABLED: &str = "local_api.enabled";
+const SETTING_LOCAL_API_KEY: &str = "local_api.key";
+
+static BOUND_PORT: AtomicU16 = AtomicU16::new(0);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalApiInfo {
+    pub running: bool,
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub base_url: String,
+    pub api_key: String,
+    pub model_id: String,
+    pub extension_id: String,
+    pub installed_browsers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BrowserBridgeInstallResult {
+    pub installed_browsers: Vec<String>,
+    pub host_binary: String,
+    pub extension_id: String,
+}
+
 pub fn is_headless_launch() -> bool {
     std::env::args().any(|a| a == "--headless" || a == "--daemon")
+}
+
+pub fn ensure_local_api_key(state: &AppState) -> String {
+    if let Ok(Some(existing)) = state.storage.get_setting(SETTING_LOCAL_API_KEY) {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let key = generate_local_api_key();
+    let _ = state.storage.set_setting(SETTING_LOCAL_API_KEY, &key);
+    key
+}
+
+pub fn regenerate_local_api_key(state: &AppState) -> String {
+    let key = generate_local_api_key();
+    let _ = state.storage.set_setting(SETTING_LOCAL_API_KEY, &key);
+    key
+}
+
+pub fn is_local_api_enabled(state: &AppState) -> bool {
+    state
+        .storage
+        .get_setting(SETTING_LOCAL_API_ENABLED)
+        .ok()
+        .flatten()
+        .map(|v| v != "false" && v != "0")
+        .unwrap_or(true)
+}
+
+pub fn set_local_api_enabled(state: &AppState, enabled: bool) {
+    let _ = state
+        .storage
+        .set_setting(SETTING_LOCAL_API_ENABLED, if enabled { "true" } else { "false" });
+}
+
+fn generate_local_api_key() -> String {
+    let raw = Uuid::new_v4().simple().to_string();
+    format!("can-local-{}", &raw[..24])
+}
+
+pub fn get_local_api_info(state: &AppState) -> LocalApiInfo {
+    let port = BOUND_PORT.load(Ordering::Relaxed);
+    let running = port != 0;
+    let effective_port = if running { port } else { DEFAULT_TRANSLATE_PORT };
+    let api_key = ensure_local_api_key(state);
+    let enabled = is_local_api_enabled(state);
+    LocalApiInfo {
+        running,
+        enabled,
+        host: "127.0.0.1".to_string(),
+        port: effective_port,
+        base_url: format!("http://127.0.0.1:{effective_port}/v1"),
+        api_key,
+        model_id: "can-translate-local".to_string(),
+        extension_id: CAN_EXTENSION_ID.to_string(),
+        installed_browsers: list_installed_bridge_browsers(),
+    }
 }
 
 /// Register CAN TRANSLATE in `~/.can/apps/can-translate.json` so sibling CAN apps
@@ -30,17 +118,7 @@ pub fn register_self_manifest() {
         Ok(p) => p,
         Err(_) => return,
     };
-    let cli = exe
-        .parent()
-        .map(|dir| {
-            #[cfg(windows)]
-            let name = "cantranslate.exe";
-            #[cfg(not(windows))]
-            let name = "cantranslate";
-            dir.join(name)
-        })
-        .filter(|p| p.exists())
-        .map(|p| p.to_string_lossy().into_owned());
+    let cli = resolve_cli_binary().map(|p| p.to_string_lossy().into_owned());
 
     let manifest = AppManifest {
         protocol: PROTOCOL_VERSION,
@@ -54,6 +132,7 @@ pub fn register_self_manifest() {
             "translate".to_string(),
             "translate_stream".to_string(),
             "detect".to_string(),
+            "openai_compat".to_string(),
             "screenshot_ocr".to_string(),
             "live_interpret".to_string(),
         ],
@@ -61,6 +140,168 @@ pub fn register_self_manifest() {
     };
 
     let _ = register_app(&manifest);
+}
+
+fn resolve_cli_binary() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let cli_name = if cfg!(windows) {
+        "cantranslate.exe"
+    } else {
+        "cantranslate"
+    };
+    if let Some(dir) = exe.parent() {
+        let sibling = dir.join(cli_name);
+        if sibling.exists() {
+            return Some(sibling);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let installed = PathBuf::from("/Applications/CAN TRANSLATE.app/Contents/MacOS/cantranslate");
+        if installed.exists() {
+            return Some(installed);
+        }
+    }
+    None
+}
+
+fn browser_native_host_targets() -> Vec<(&'static str, PathBuf, Option<PathBuf>)> {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return Vec::new();
+        };
+        let app_sup = home.join("Library/Application Support");
+        vec![
+            (
+                "Google Chrome",
+                app_sup.join("Google/Chrome/NativeMessagingHosts"),
+                Some(PathBuf::from("/Applications/Google Chrome.app")),
+            ),
+            (
+                "Dia",
+                app_sup.join("Dia/User Data/NativeMessagingHosts"),
+                Some(PathBuf::from("/Applications/Dia.app")),
+            ),
+            (
+                "Arc",
+                app_sup.join("Arc/User Data/NativeMessagingHosts"),
+                Some(PathBuf::from("/Applications/Arc.app")),
+            ),
+            (
+                "Brave",
+                app_sup.join("BraveSoftware/Brave-Browser/NativeMessagingHosts"),
+                Some(PathBuf::from("/Applications/Brave Browser.app")),
+            ),
+            (
+                "Microsoft Edge",
+                app_sup.join("Microsoft Edge/NativeMessagingHosts"),
+                Some(PathBuf::from("/Applications/Microsoft Edge.app")),
+            ),
+            (
+                "Chromium",
+                app_sup.join("Chromium/NativeMessagingHosts"),
+                Some(PathBuf::from("/Applications/Chromium.app")),
+            ),
+        ]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+pub fn list_installed_bridge_browsers() -> Vec<String> {
+    let mut found = Vec::new();
+    for (name, dir, _) in browser_native_host_targets() {
+        if dir.join(format!("{NATIVE_HOST_NAME}.json")).exists() {
+            found.push(name.to_string());
+        }
+    }
+    found
+}
+
+/// Install Chromium Native Messaging Host manifests for Chrome, Dia, Arc, Brave, and Edge.
+pub fn install_browser_bridge(
+    extra_extension_id: Option<String>,
+) -> Result<BrowserBridgeInstallResult, String> {
+    let cli_path = resolve_cli_binary().ok_or_else(|| {
+        "未找到 cantranslate CLI 二进制文件，请先从完整安装的 CAN TRANSLATE.app 启动。".to_string()
+    })?;
+
+    let root = can_home_dir().ok_or_else(|| "无法定位 ~/.can 目录".to_string())?;
+    let bin_dir = root.join("bin");
+    std::fs::create_dir_all(&bin_dir).map_err(|e| format!("创建桥接目录失败: {e}"))?;
+
+    #[cfg(unix)]
+    let wrapper_path = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = bin_dir.join("can-translate-native-host");
+        let escaped = cli_path.to_string_lossy().replace('\'', "'\\''");
+        let script = format!("#!/bin/sh\nexec '{}' native-host \"$@\"\n", escaped);
+        std::fs::write(&path, script).map_err(|e| format!("写入桥接脚本失败: {e}"))?;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+        path
+    };
+
+    #[cfg(windows)]
+    let wrapper_path = {
+        let path = bin_dir.join("can-translate-native-host.bat");
+        let script = format!("@echo off\r\n\"{}\" native-host %*\r\n", cli_path.display());
+        std::fs::write(&path, script).map_err(|e| format!("写入桥接脚本失败: {e}"))?;
+        path
+    };
+
+    let mut origins = vec![format!("chrome-extension://{CAN_EXTENSION_ID}/")];
+    if let Some(extra) = extra_extension_id {
+        let cleaned = extra.trim();
+        if !cleaned.is_empty() && cleaned != CAN_EXTENSION_ID {
+            origins.push(format!("chrome-extension://{cleaned}/"));
+        }
+    }
+
+    let manifest = serde_json::json!({
+        "name": NATIVE_HOST_NAME,
+        "description": "CAN TRANSLATE local offline translation engine bridge",
+        "path": wrapper_path.to_string_lossy(),
+        "type": "stdio",
+        "allowed_origins": origins,
+    });
+    let manifest_bytes =
+        serde_json::to_vec_pretty(&manifest).map_err(|e| format!("序列化清单失败: {e}"))?;
+
+    let mut installed = Vec::new();
+    for (name, target_dir, app_bundle) in browser_native_host_targets() {
+        let parent_exists = target_dir.parent().map(|p| p.exists()).unwrap_or(false);
+        let app_exists = app_bundle.as_ref().map(|p| p.exists()).unwrap_or(false);
+        // Always write for Chrome & Dia if their app or profile exists; also any other detected Chromium browser.
+        if parent_exists || app_exists {
+            if std::fs::create_dir_all(&target_dir).is_ok() {
+                let manifest_path = target_dir.join(format!("{NATIVE_HOST_NAME}.json"));
+                if std::fs::write(&manifest_path, &manifest_bytes).is_ok() {
+                    installed.push(name.to_string());
+                }
+            }
+        }
+    }
+
+    if installed.is_empty() {
+        // Fallback: ensure Google Chrome & Dia paths are created even if custom-installed.
+        for (name, target_dir, _) in browser_native_host_targets().into_iter().take(2) {
+            if std::fs::create_dir_all(&target_dir).is_ok() {
+                let manifest_path = target_dir.join(format!("{NATIVE_HOST_NAME}.json"));
+                if std::fs::write(&manifest_path, &manifest_bytes).is_ok() {
+                    installed.push(name.to_string());
+                }
+            }
+        }
+    }
+
+    Ok(BrowserBridgeInstallResult {
+        installed_browsers: installed,
+        host_binary: wrapper_path.to_string_lossy().into_owned(),
+        extension_id: CAN_EXTENSION_ID.to_string(),
+    })
 }
 
 /// Spawn the zero-bloat `127.0.0.1` loopback HTTP/SSE translation service and publish
@@ -75,7 +316,13 @@ pub fn spawn_loopback_server(app: tauri::AppHandle) {
             Ok(addr) => addr.port(),
             Err(_) => return,
         };
+        BOUND_PORT.store(port, Ordering::Relaxed);
         let token = Arc::new(format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()));
+
+        // Ensure persistent local API key exists on boot
+        if let Some(st) = app.try_state::<AppState>() {
+            let _ = ensure_local_api_key(&st);
+        }
 
         let lease = RuntimeLease {
             protocol: PROTOCOL_VERSION,
@@ -89,6 +336,7 @@ pub fn spawn_loopback_server(app: tauri::AppHandle) {
                 "translate".to_string(),
                 "translate_stream".to_string(),
                 "detect".to_string(),
+                "openai_compat".to_string(),
             ],
             started_at_ms: now_ms(),
         };
@@ -198,7 +446,7 @@ async fn write_json_response<T: serde::Serialize>(
          Content-Type: application/json; charset=utf-8\r\n\
          Content-Length: {}\r\n\
          Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Headers: Authorization, Content-Type\r\n\
+         Access-Control-Allow-Headers: Authorization, Content-Type, X-API-Key\r\n\
          Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
          Connection: close\r\n\r\n",
         body.len()
@@ -208,13 +456,35 @@ async fn write_json_response<T: serde::Serialize>(
     stream.flush().await
 }
 
-fn check_bearer_auth(headers: &HashMap<String, String>, expected_token: &str) -> bool {
-    let Some(val) = headers.get("authorization") else {
+fn extract_request_token(headers: &HashMap<String, String>) -> Option<&str> {
+    if let Some(val) = headers.get("authorization") {
+        if let Some(tok) = val.strip_prefix("Bearer ").or_else(|| val.strip_prefix("bearer ")) {
+            return Some(tok.trim());
+        }
+    }
+    headers.get("x-api-key").map(|s| s.trim())
+}
+
+fn check_auth(
+    headers: &HashMap<String, String>,
+    runtime_token: &str,
+    app: &tauri::AppHandle,
+) -> bool {
+    let Some(provided) = extract_request_token(headers) else {
         return false;
     };
-    val.strip_prefix("Bearer ")
-        .map(|tok| tok.trim() == expected_token)
-        .unwrap_or(false)
+    if provided == runtime_token {
+        return true;
+    }
+    if let Some(st) = app.try_state::<AppState>() {
+        if is_local_api_enabled(&st) {
+            let local_key = ensure_local_api_key(&st);
+            if provided == local_key {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn language_to_bcp47(lang: &Language) -> String {
@@ -232,6 +502,101 @@ fn language_to_bcp47(lang: &Language) -> String {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct OpenAiChatRequest {
+    #[serde(default)]
+    model: Option<String>,
+    messages: Vec<OpenAiMessage>,
+    #[serde(default)]
+    stream: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiMessage {
+    role: String,
+    content: serde_json::Value,
+}
+
+fn extract_message_text(content: &serde_json::Value) -> String {
+    if let Some(s) = content.as_str() {
+        return s.to_string();
+    }
+    if let Some(arr) = content.as_array() {
+        let mut out = Vec::new();
+        for item in arr {
+            if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                out.push(t);
+            }
+        }
+        return out.join("\n");
+    }
+    String::new()
+}
+
+/// Infer target language from an OpenAI-style translation prompt (e.g., Immersive Translate,
+/// Bob, Raycast, or Dia custom model calls). Falls back to auto-flipping Chinese <-> English.
+fn infer_target_language_from_prompt(system_prompt: &str, user_text: &str) -> Language {
+    let probe = format!("{} {}", system_prompt, &user_text.chars().take(160).collect::<String>())
+        .to_lowercase();
+
+    let rules: &[(&[&str], Language)] = &[
+        (
+            &["traditional chinese", "繁体中文", "繁體中文", "zh-tw", "zh-hk"],
+            Language::ChineseTraditional,
+        ),
+        (
+            &[
+                "simplified chinese",
+                "into chinese",
+                "to chinese",
+                "翻译成中文",
+                "译成中文",
+                "翻译为中文",
+                "简体中文",
+                "zh-cn",
+                "中文",
+            ],
+            Language::ChineseSimplified,
+        ),
+        (
+            &["into english", "to english", "翻译成英文", "翻译成英语", "译成英文", "英语", "英文"],
+            Language::English,
+        ),
+        (
+            &["into japanese", "to japanese", "翻译成日语", "翻译成日文", "日本語", "日语"],
+            Language::Japanese,
+        ),
+        (
+            &["into korean", "to korean", "翻译成韩语", "翻译成韩文", "한국어", "韩语"],
+            Language::Korean,
+        ),
+        (
+            &["into french", "to french", "翻译成法语", "français", "法语"],
+            Language::French,
+        ),
+        (
+            &["into german", "to german", "翻译成德语", "deutsch", "德语"],
+            Language::German,
+        ),
+        (
+            &["into spanish", "to spanish", "翻译成西班牙语", "español", "西班牙语"],
+            Language::Spanish,
+        ),
+    ];
+
+    for (keywords, lang) in rules {
+        if keywords.iter().any(|k| probe.contains(k)) {
+            return lang.clone();
+        }
+    }
+
+    let detected = detect_language(user_text, Language::English).language;
+    match detected {
+        Language::ChineseSimplified | Language::ChineseTraditional => Language::English,
+        _ => Language::ChineseSimplified,
+    }
+}
+
 async fn handle_connection(
     mut stream: TcpStream,
     app: tauri::AppHandle,
@@ -244,7 +609,7 @@ async fn handle_connection(
     if req.method.eq_ignore_ascii_case("OPTIONS") {
         let resp = "HTTP/1.1 204 No Content\r\n\
                     Access-Control-Allow-Origin: *\r\n\
-                    Access-Control-Allow-Headers: Authorization, Content-Type\r\n\
+                    Access-Control-Allow-Headers: Authorization, Content-Type, X-API-Key\r\n\
                     Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
                     Content-Length: 0\r\n\
                     Connection: close\r\n\r\n";
@@ -291,18 +656,241 @@ async fn handle_connection(
                     "translate".to_string(),
                     "translate_stream".to_string(),
                     "detect".to_string(),
+                    "openai_compat".to_string(),
                 ],
             },
         );
         return write_json_response(&mut stream, 200, "OK", &env).await;
     }
 
-    if !check_bearer_auth(&req.headers, &token) {
-        let env: CanEnvelope<()> = CanEnvelope::err("auth", "missing or invalid bearer token");
-        return write_json_response(&mut stream, 401, "Unauthorized", &env).await;
+    if !check_auth(&req.headers, &token, &app) {
+        let err = serde_json::json!({
+            "ok": false,
+            "error": {
+                "message": "Missing or invalid Bearer token",
+                "type": "authentication_error"
+            }
+        });
+        return write_json_response(&mut stream, 401, "Unauthorized", &err).await;
     }
 
     match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/v1/models") => {
+            let created = (now_ms() / 1000) as u64;
+            let payload = serde_json::json!({
+                "object": "list",
+                "data": [
+                    {
+                        "id": "can-translate-local",
+                        "object": "model",
+                        "created": created,
+                        "owned_by": "can-translate"
+                    },
+                    {
+                        "id": "gemma-4-e2b",
+                        "object": "model",
+                        "created": created,
+                        "owned_by": "can-translate"
+                    }
+                ]
+            });
+            write_json_response(&mut stream, 200, "OK", &payload).await
+        }
+        ("POST", "/v1/chat/completions") => {
+            let parsed: Result<OpenAiChatRequest, _> = serde_json::from_slice(&req.body);
+            let body = match parsed {
+                Ok(b) => b,
+                Err(e) => {
+                    let err = serde_json::json!({
+                        "error": {
+                            "message": format!("Invalid JSON body: {e}"),
+                            "type": "invalid_request_error"
+                        }
+                    });
+                    return write_json_response(&mut stream, 400, "Bad Request", &err).await;
+                }
+            };
+            let Some(st) = app.try_state::<AppState>() else {
+                let err = serde_json::json!({
+                    "error": { "message": "App state unavailable", "type": "server_error" }
+                });
+                return write_json_response(&mut stream, 503, "Service Unavailable", &err).await;
+            };
+
+            let mut system_parts = Vec::new();
+            let mut user_text = String::new();
+            for msg in &body.messages {
+                let text = extract_message_text(&msg.content);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                match msg.role.as_str() {
+                    "system" | "developer" => system_parts.push(text),
+                    "user" => user_text = text,
+                    _ => {}
+                }
+            }
+            if user_text.trim().is_empty() {
+                let err = serde_json::json!({
+                    "error": { "message": "No user message content provided", "type": "invalid_request_error" }
+                });
+                return write_json_response(&mut stream, 400, "Bad Request", &err).await;
+            }
+
+            let system_joined = system_parts.join("\n");
+            let target_lang = infer_target_language_from_prompt(&system_joined, &user_text);
+            let model_label = body
+                .model
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| "can-translate-local".to_string());
+            let completion_id = format!("chatcmpl-{}", Uuid::new_v4().simple());
+            let created = (now_ms() / 1000) as u64;
+
+            let service = st.build_service();
+            let tr_req = TranslationRequest {
+                id: Uuid::new_v4().to_string(),
+                source_text: user_text,
+                source_language: Language::Auto,
+                target_language: target_lang,
+                mode: TranslationMode::Natural,
+                context: if system_joined.trim().is_empty() {
+                    None
+                } else {
+                    Some(system_joined)
+                },
+                structured_context: Default::default(),
+                provider_id: None,
+                model_id: None,
+                stream: body.stream,
+            };
+
+            if body.stream {
+                let mut tr_stream = match service.translate_stream(tr_req).await {
+                    Ok(s) => s,
+                    Err(err) => {
+                        let payload = serde_json::json!({
+                            "error": {
+                                "message": format!("{} ({})", err.message, err.suggestion),
+                                "type": "server_error"
+                            }
+                        });
+                        return write_json_response(
+                            &mut stream,
+                            500,
+                            "Internal Server Error",
+                            &payload,
+                        )
+                        .await;
+                    }
+                };
+
+                let sse_head = "HTTP/1.1 200 OK\r\n\
+                                Content-Type: text/event-stream; charset=utf-8\r\n\
+                                Cache-Control: no-cache\r\n\
+                                Access-Control-Allow-Origin: *\r\n\
+                                Connection: close\r\n\r\n";
+                stream.write_all(sse_head.as_bytes()).await?;
+                stream.flush().await?;
+
+                let mut sent_role = false;
+                while let Some(ev) = tr_stream.receiver.recv().await {
+                    match ev {
+                        TranslationEvent::Token(tok) => {
+                            let delta = if !sent_role {
+                                sent_role = true;
+                                serde_json::json!({ "role": "assistant", "content": tok })
+                            } else {
+                                serde_json::json!({ "content": tok })
+                            };
+                            let chunk = serde_json::json!({
+                                "id": completion_id,
+                                "object": "chat.completion.chunk",
+                                "created": created,
+                                "model": model_label,
+                                "choices": [{
+                                    "index": 0,
+                                    "delta": delta,
+                                    "finish_reason": serde_json::Value::Null
+                                }]
+                            });
+                            let frame = format!("data: {}\n\n", chunk);
+                            if stream.write_all(frame.as_bytes()).await.is_err() {
+                                tr_stream.cancel();
+                                break;
+                            }
+                            let _ = stream.flush().await;
+                        }
+                        TranslationEvent::Completed(_) => {
+                            let stop_chunk = serde_json::json!({
+                                "id": completion_id,
+                                "object": "chat.completion.chunk",
+                                "created": created,
+                                "model": model_label,
+                                "choices": [{
+                                    "index": 0,
+                                    "delta": {},
+                                    "finish_reason": "stop"
+                                }]
+                            });
+                            let frame = format!("data: {}\n\ndata: [DONE]\n\n", stop_chunk);
+                            let _ = stream.write_all(frame.as_bytes()).await;
+                            let _ = stream.flush().await;
+                            break;
+                        }
+                        TranslationEvent::Failed(err) => {
+                            let err_chunk = serde_json::json!({
+                                "error": {
+                                    "message": format!("{} ({})", err.message, err.suggestion),
+                                    "type": "server_error"
+                                }
+                            });
+                            let frame = format!("data: {}\n\ndata: [DONE]\n\n", err_chunk);
+                            let _ = stream.write_all(frame.as_bytes()).await;
+                            let _ = stream.flush().await;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            } else {
+                match service.translate(tr_req).await {
+                    Ok(res) => {
+                        let payload = serde_json::json!({
+                            "id": completion_id,
+                            "object": "chat.completion",
+                            "created": created,
+                            "model": model_label,
+                            "choices": [{
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": res.translated_text
+                                },
+                                "finish_reason": "stop"
+                            }],
+                            "usage": {
+                                "prompt_tokens": 0,
+                                "completion_tokens": 0,
+                                "total_tokens": 0
+                            }
+                        });
+                        write_json_response(&mut stream, 200, "OK", &payload).await
+                    }
+                    Err(err) => {
+                        let payload = serde_json::json!({
+                            "error": {
+                                "message": format!("{} ({})", err.message, err.suggestion),
+                                "type": "server_error"
+                            }
+                        });
+                        write_json_response(&mut stream, 500, "Internal Server Error", &payload)
+                            .await
+                    }
+                }
+            }
+        }
         ("POST", "/v1/detect") => {
             let parsed: Result<DetectApiRequest, _> = serde_json::from_slice(&req.body);
             match parsed {
@@ -456,7 +1044,6 @@ async fn handle_connection(
                     _ => continue,
                 };
                 if stream.write_all(frame.as_bytes()).await.is_err() {
-                    // Client disconnected (e.g. user flipped PDF page); cancel upstream work.
                     tr_stream.cancel();
                     break;
                 }

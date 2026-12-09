@@ -1,4 +1,5 @@
 mod mcp;
+mod native_host;
 
 use can_translate_core::{
     ConnectionStatus, DefaultTranslationService, Language, ModelInfo, ProviderRegistry,
@@ -94,6 +95,9 @@ enum Commands {
 
     /// Start an MCP (Model Context Protocol) JSON-RPC 2.0 server over stdio
     Mcp,
+
+    /// Run Chromium Native Messaging Host bridge for Chrome / Dia browser extension
+    NativeHost,
 }
 
 #[derive(Subcommand)]
@@ -372,6 +376,10 @@ async fn run_translate(
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    if matches!(cli.command, Commands::NativeHost) {
+        native_host::run_native_host().await;
+        return ExitCode::SUCCESS;
+    }
     let json = cli.json;
 
     let Some(backend) = LiteRtBackend::from_name(&cli.backend) else {
@@ -583,5 +591,6 @@ async fn main() -> ExitCode {
             .await;
             ExitCode::SUCCESS
         }
+        Commands::NativeHost => ExitCode::SUCCESS,
     }
 }

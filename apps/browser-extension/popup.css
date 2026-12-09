@@ -1,0 +1,154 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 296px;
+  background: #fafaf9;
+  color: #18181b;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  font-size: 13px;
+}
+
+.wrap {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  font-size: 13px;
+}
+
+.brand img {
+  border-radius: 5px;
+}
+
+.pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(24, 24, 27, 0.14);
+  color: #52525b;
+  background: #fff;
+}
+
+.pill.ok {
+  border-color: rgba(22, 163, 74, 0.35);
+  color: #15803d;
+  background: rgba(22, 163, 74, 0.08);
+}
+
+.pill.warn {
+  border-color: rgba(217, 119, 6, 0.35);
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.08);
+}
+
+.meta {
+  font-size: 11.5px;
+  color: #71717a;
+  line-height: 1.45;
+}
+
+.version-banner {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(37, 99, 235, 0.28);
+  background: rgba(37, 99, 235, 0.06);
+  color: #1d4ed8;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.primary-btn {
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 9px;
+  background: #18181b;
+  color: #fafaf9;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.primary-btn:hover {
+  background: #27272a;
+}
+
+.primary-btn.active {
+  background: #2563eb;
+}
+
+.row,
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: #27272a;
+}
+
+select,
+input[type="text"],
+input[type="password"] {
+  border: 1px solid rgba(24, 24, 27, 0.16);
+  background: #fff;
+  color: #18181b;
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ghost-btn {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(24, 24, 27, 0.14);
+  background: #fff;
+  color: #27272a;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ghost-btn:hover {
+  background: #f4f4f5;
+}
+
+.fallback {
+  border-top: 1px solid rgba(24, 24, 27, 0.08);
+  padding-top: 8px;
+  font-size: 11.5px;
+  color: #71717a;
+}
+
+.fallback summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.fallback-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

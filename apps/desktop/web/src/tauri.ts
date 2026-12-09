@@ -324,3 +324,23 @@ export function deleteHistoryItem(id: string): Promise<void> {
 export function clearAllHistory(): Promise<void> {
   return invoke("clear_all_history");
 }
+
+export function getLocalApiInfo(): Promise<import("./types").LocalApiInfo> {
+  return invoke("get_local_api_info");
+}
+
+export function setLocalApiEnabled(enabled: boolean): Promise<import("./types").LocalApiInfo> {
+  return invoke("set_local_api_enabled", { enabled });
+}
+
+export function regenerateLocalApiKey(): Promise<import("./types").LocalApiInfo> {
+  return invoke("regenerate_local_api_key");
+}
+
+export function installBrowserBridge(
+  extraExtensionId?: string,
+): Promise<import("./types").BrowserBridgeInstallResult> {
+  return invoke("install_browser_bridge", {
+    extraExtensionId: extraExtensionId?.trim() || null,
+  });
+}

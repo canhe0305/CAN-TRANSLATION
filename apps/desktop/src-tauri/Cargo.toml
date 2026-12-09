@@ -2,7 +2,7 @@
 
 [package]
 name = "can-translate"
-version = "0.1.2"
+version = "0.1.3"
 description = "CAN Translate - Local-first AI Translation Desktop"
 authors = ["CAN Translate Team"]
 edition = "2021"

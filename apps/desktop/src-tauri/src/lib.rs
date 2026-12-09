@@ -2122,6 +2122,33 @@ fn resolve_app_data_dir(default_dir: PathBuf) -> PathBuf {
     default_dir
 }
 
+#[tauri::command]
+fn get_local_api_info(state: tauri::State<'_, AppState>) -> ecosystem_bridge::LocalApiInfo {
+    ecosystem_bridge::get_local_api_info(&state)
+}
+
+#[tauri::command]
+fn set_local_api_enabled(
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> ecosystem_bridge::LocalApiInfo {
+    ecosystem_bridge::set_local_api_enabled(&state, enabled);
+    ecosystem_bridge::get_local_api_info(&state)
+}
+
+#[tauri::command]
+fn regenerate_local_api_key(state: tauri::State<'_, AppState>) -> ecosystem_bridge::LocalApiInfo {
+    let _ = ecosystem_bridge::regenerate_local_api_key(&state);
+    ecosystem_bridge::get_local_api_info(&state)
+}
+
+#[tauri::command]
+fn install_browser_bridge(
+    extra_extension_id: Option<String>,
+) -> Result<ecosystem_bridge::BrowserBridgeInstallResult, String> {
+    ecosystem_bridge::install_browser_bridge(extra_extension_id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -2413,6 +2440,10 @@ pub fn run() {
             list_history,
             delete_history_item,
             clear_all_history,
+            get_local_api_info,
+            set_local_api_enabled,
+            regenerate_local_api_key,
+            install_browser_bridge,
         ])
         .build(tauri::generate_context!())
         .expect("CAN TRANSLATE 启动失败");

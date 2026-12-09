@@ -100,22 +100,52 @@ jobs:
           rm -rf tmp_rt
           ls -lh apps/desktop/src-tauri/resources/
 
-      - name: Build Tauri Desktop bundles
+      - name: Build Tauri Desktop bundles (Windows)
+        if: matrix.platform == 'windows-latest'
         working-directory: apps/desktop/src-tauri
-        env:
-          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
         run: npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --features custom-protocol --verbose
 
-      - name: Embed cantranslate CLI into macOS .app bundle
+      - name: Build Tauri Desktop .app bundle (macOS)
+        if: matrix.platform == 'macos-latest'
+        working-directory: apps/desktop/src-tauri
+        run: npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles app --features custom-protocol --verbose
+
+      - name: Embed cantranslate CLI, re-sign .app, and package macOS DMG
         if: matrix.platform == 'macos-latest'
         shell: bash
         run: |
+          set -euo pipefail
           APP_DIR="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/CAN TRANSLATE.app"
-          if [ -d "$APP_DIR" ]; then
-            cp "target/${{ matrix.target }}/release/cantranslate" "$APP_DIR/Contents/MacOS/cantranslate"
-            chmod +x "$APP_DIR/Contents/MacOS/cantranslate"
-            codesign --force --deep --sign - "$APP_DIR"
+          if [ ! -d "$APP_DIR" ]; then
+            echo "Expected app bundle not found at $APP_DIR" >&2
+            exit 1
           fi
+          cp "target/${{ matrix.target }}/release/cantranslate" "$APP_DIR/Contents/MacOS/cantranslate"
+          chmod +x "$APP_DIR/Contents/MacOS/cantranslate"
+          if [ -f "$APP_DIR/Contents/Resources/liblitert-lm.dylib" ]; then
+            codesign --force --sign - "$APP_DIR/Contents/Resources/liblitert-lm.dylib"
+          fi
+          codesign --force --deep --sign - "$APP_DIR"
+          codesign --verify --deep --strict "$APP_DIR"
+
+          VERSION=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
+            DMG_ARCH="aarch64"
+          else
+            DMG_ARCH="x64"
+          fi
+          DMG_DIR="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/dmg"
+          mkdir -p "$DMG_DIR"
+          DMG_STAGE="tmp_dmg_stage"
+          rm -rf "$DMG_STAGE"
+          mkdir -p "$DMG_STAGE"
+          cp -R "$APP_DIR" "$DMG_STAGE/CAN TRANSLATE.app"
+          ln -s /Applications "$DMG_STAGE/Applications"
+          DMG_OUT="$DMG_DIR/CAN TRANSLATE_${VERSION}_${DMG_ARCH}.dmg"
+          rm -f "$DMG_OUT"
+          hdiutil create -volname "CAN TRANSLATE" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
+          rm -rf "$DMG_STAGE"
+          ls -lh "$DMG_OUT"
 
       - name: Package Windows Portable ZIP
         if: matrix.platform == 'windows-latest'
@@ -130,6 +160,16 @@ jobs:
           New-Item -ItemType File -Force -Path "$stage/portable" | Out-Null
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/CAN-Translate-windows-x64-portable.zip" -CompressionLevel Optimal
 
+      - name: Package Browser Extension ZIP (Chrome / Dia)
+        if: matrix.target == 'aarch64-apple-darwin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          mkdir -p dist
+          (cd apps/browser-extension && zip -r "../../dist/CAN-TRANSLATE-Browser-Extension-v${VERSION}.zip" .)
+          ls -lh "dist/CAN-TRANSLATE-Browser-Extension-v${VERSION}.zip"
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -139,6 +179,7 @@ jobs:
             apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
             apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
             dist/CAN-Translate-windows-x64-portable.zip
+            dist/CAN-TRANSLATE-Browser-Extension-*.zip
             target/${{ matrix.target }}/release/cantranslate
             target/${{ matrix.target }}/release/cantranslate.exe
           if-no-files-found: warn

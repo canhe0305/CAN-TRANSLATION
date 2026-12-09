@@ -10,10 +10,12 @@ name = "cantranslate"
 path = "src/main.rs"
 
 [dependencies]
+can-protocol = { path = "../can-protocol" }
 can-translate-core = { path = "../can-translate-core" }
 can-translate-platform = { path = "../can-translate-platform" }
 can-translate-providers = { path = "../can-translate-providers" }
 clap.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

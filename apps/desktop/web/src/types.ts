@@ -150,3 +150,21 @@ export interface SubtitleSegment {
   duration_ms: number;
   timestamp: string;
 }
+
+export interface LocalApiInfo {
+  running: boolean;
+  enabled: boolean;
+  host: string;
+  port: number;
+  base_url: string;
+  api_key: string;
+  model_id: string;
+  extension_id: string;
+  installed_browsers: string[];
+}
+
+export interface BrowserBridgeInstallResult {
+  installed_browsers: string[];
+  host_binary: string;
+  extension_id: string;
+}

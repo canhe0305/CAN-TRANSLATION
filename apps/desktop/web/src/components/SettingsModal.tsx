@@ -11,11 +11,15 @@ import {
   deleteCloudProviderProfile,
   deleteHistoryItem,
   deleteModel,
+  getLocalApiInfo,
+  installBrowserBridge,
   listCloudProviderProfiles,
   listHistory,
   listModels,
   listRecommendedModels,
+  regenerateLocalApiKey,
   saveGeneralSettings,
+  setLocalApiEnabled,
   startModelDownload,
   triggerQuickTranslate,
   updateGlobalShortcut,
@@ -27,6 +31,7 @@ import type {
   ConnectionStatus,
   DeviceCapabilities,
   HistoryRecord,
+  LocalApiInfo,
   ModelInfo,
   RecommendedModel,
   UiLanguage,
@@ -93,6 +98,9 @@ export function SettingsModal({
   const [cloudProfiles, setCloudProfiles] = useState<CloudProviderProfile[]>([]);
   const [selectedCloudId, setSelectedCloudId] = useState("glm");
   const [editBaseUrl, setEditBaseUrl] = useState("");
+  const [localApi, setLocalApi] = useState<LocalApiInfo | null>(null);
+  const [bridgeMsg, setBridgeMsg] = useState<string>("");
+  const [bridgeBusy, setBridgeBusy] = useState(false);
   const [editModel, setEditModel] = useState("");
   const [editKey, setEditKey] = useState("");
   const [showKey, setShowKey] = useState(false);
@@ -169,6 +177,7 @@ export function SettingsModal({
     void reloadModels();
     void reloadHistory(historyQuery);
     void reloadCloudProfiles();
+    void getLocalApiInfo().then(setLocalApi).catch(() => {});
     if (settings) {
       setDefaultProvider(settings.default_provider);
       setDefaultModel(settings.default_model);
@@ -1057,6 +1066,165 @@ export function SettingsModal({
             {tab === "integrations" && (
               <>
                 <div className="cans-card">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <strong style={{ fontSize: 13 }}>
+                      {uiLang === "en"
+                        ? "Local OpenAI-Compatible API (Chrome / Dia / Immersive Translate)"
+                        : "本地 OpenAI 兼容 API（Chrome / Dia / 沉浸式翻译）"}
+                    </strong>
+                    <label style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={localApi?.enabled ?? true}
+                        onChange={async (e) => {
+                          const updated = await setLocalApiEnabled(e.target.checked);
+                          setLocalApi(updated);
+                        }}
+                      />
+                      {uiLang === "en" ? "Enable" : "启用"}
+                    </label>
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                    {uiLang === "en"
+                      ? "Point Immersive Translate, Dia custom providers, Bob, or Raycast to this local loopback endpoint to reuse your offline Gemma 4 model."
+                      : "在沉浸式翻译、Dia 自定义接口、Bob 或 Raycast 中填入以下本机地址与密钥，即可直接复用本地离线 Gemma 4 模型。"}
+                  </div>
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "90px 1fr auto",
+                      gap: 8,
+                      alignItems: "center",
+                      fontSize: 12,
+                    }}
+                  >
+                    <span style={{ color: "var(--p-cans-muted)" }}>Base URL</span>
+                    <code>{localApi?.base_url || "http://127.0.0.1:17890/v1"}</code>
+                    <button
+                      className="cans-btn cans-btn-soft"
+                      style={{ fontSize: 11, padding: "4px 8px" }}
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(
+                          localApi?.base_url || "http://127.0.0.1:17890/v1",
+                        );
+                        setCopiedSnippet("api-url");
+                        setTimeout(() => setCopiedSnippet(null), 1500);
+                      }}
+                    >
+                      {copiedSnippet === "api-url"
+                        ? uiLang === "en" ? "Copied" : "已复制"
+                        : uiLang === "en" ? "Copy" : "复制"}
+                    </button>
+
+                    <span style={{ color: "var(--p-cans-muted)" }}>Model</span>
+                    <code>{localApi?.model_id || "can-translate-local"}</code>
+                    <button
+                      className="cans-btn cans-btn-soft"
+                      style={{ fontSize: 11, padding: "4px 8px" }}
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(
+                          localApi?.model_id || "can-translate-local",
+                        );
+                        setCopiedSnippet("api-model");
+                        setTimeout(() => setCopiedSnippet(null), 1500);
+                      }}
+                    >
+                      {copiedSnippet === "api-model"
+                        ? uiLang === "en" ? "Copied" : "已复制"
+                        : uiLang === "en" ? "Copy" : "复制"}
+                    </button>
+
+                    <span style={{ color: "var(--p-cans-muted)" }}>API Key</span>
+                    <code style={{ wordBreak: "break-all" }}>
+                      {localApi?.api_key || "can-local-..."}
+                    </code>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        className="cans-btn cans-btn-soft"
+                        style={{ fontSize: 11, padding: "4px 8px" }}
+                        onClick={async () => {
+                          if (!localApi?.api_key) return;
+                          await navigator.clipboard.writeText(localApi.api_key);
+                          setCopiedSnippet("api-key");
+                          setTimeout(() => setCopiedSnippet(null), 1500);
+                        }}
+                      >
+                        {copiedSnippet === "api-key"
+                          ? uiLang === "en" ? "Copied" : "已复制"
+                          : uiLang === "en" ? "Copy" : "复制"}
+                      </button>
+                      <button
+                        className="cans-btn cans-btn-soft"
+                        style={{ fontSize: 11, padding: "4px 8px" }}
+                        onClick={async () => {
+                          const updated = await regenerateLocalApiKey();
+                          setLocalApi(updated);
+                        }}
+                      >
+                        {uiLang === "en" ? "Reset" : "重置"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="cans-card">
+                  <strong style={{ fontSize: 13 }}>
+                    {uiLang === "en"
+                      ? "CAN Browser Extension Bridge (Chrome / Dia / Arc)"
+                      : "CAN 浏览器插件桥接（Chrome / Dia / Arc）"}
+                  </strong>
+                  <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                    {uiLang === "en"
+                      ? "Register the Native Messaging bridge so the CAN TRANSLATE browser extension authenticates automatically and wakes the local engine on demand."
+                      : "安装 Native Messaging 桥接后，Chrome 或 Dia 里的 CAN TRANSLATE 插件无需手动填写密钥，且桌面端未打开时也能自动静默唤醒。"}
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                    {uiLang === "en" ? "Registered browsers: " : "已注册浏览器："}
+                    <strong>
+                      {localApi?.installed_browsers?.length
+                        ? localApi.installed_browsers.join("、")
+                        : uiLang === "en"
+                          ? "Not installed yet"
+                          : "尚未安装"}
+                    </strong>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <button
+                      className="cans-btn cans-btn-primary"
+                      style={{ fontSize: 12, padding: "6px 12px" }}
+                      disabled={bridgeBusy}
+                      onClick={async () => {
+                        setBridgeBusy(true);
+                        setBridgeMsg("");
+                        try {
+                          const res = await installBrowserBridge();
+                          const updated = await getLocalApiInfo();
+                          setLocalApi(updated);
+                          setBridgeMsg(
+                            uiLang === "en"
+                              ? `Bridge installed for: ${res.installed_browsers.join(", ")}`
+                              : `已为以下浏览器完成桥接注册：${res.installed_browsers.join("、")}`,
+                          );
+                        } catch (err) {
+                          setBridgeMsg(String(err));
+                        } finally {
+                          setBridgeBusy(false);
+                        }
+                      }}
+                    >
+                      {bridgeBusy
+                        ? uiLang === "en" ? "Installing..." : "注册中…"
+                        : uiLang === "en"
+                          ? "Install Chrome / Dia Bridge"
+                          : "一键安装 Chrome / Dia 浏览器桥接"}
+                    </button>
+                    {bridgeMsg && (
+                      <span style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>{bridgeMsg}</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="cans-card">
                   <strong style={{ fontSize: 13 }}>{s.integrations.cliTitle}</strong>
                   <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
                     {s.integrations.cliPathLabel}{" "}
@@ -1201,7 +1369,7 @@ export function SettingsModal({
 
             {tab === "about" && (
               <div className="cans-card">
-                <strong style={{ fontSize: 15 }}>CAN TRANSLATE v0.1.2</strong>
+                <strong style={{ fontSize: 15 }}>CAN TRANSLATE v0.1.3</strong>
                 <div style={{ fontSize: 13, color: "var(--p-cans-muted)" }}>{s.about.tagline}</div>
                 <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>{s.about.stack}</div>
               </div>

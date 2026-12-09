@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "CAN TRANSLATE",
+  "version": "0.1.3",
+  "description": "Local-first offline web & selection translation powered by CAN TRANSLATE (Gemma 4 E2B). Works in Chrome and Dia.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3wcad2lZMa8MKQSv/96G7Shj3hEkChKMHOtiNAyM9Y6kABxFcHY72KZ0tpWO00smVwUF7yeLgxRQClIRLB0lZYHlSxpqMHwd0roXRA2L3OiTsMIcYS1x2W5bkHJYl6LA27y8czFUdS3F3HGAvO+ZSHNXqWMmb8oOKHbSnLe6MS6o5N+S4QXo9QPU6CuKubRjQLHj8WQP3vokEecm2TT5gy0PDqq+aRnLW9KVKzijvNKMHPjWFYJnoEPYGwu+E6t6/0W56c2L/xizvJCrVZh/0lrNf/xG/nRnFFuf6Cqak+TtESyhjdvyDZ6FTAo/OOQVwEsL/vuV12swi2TsF8kB0QIDAQAB",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "CAN TRANSLATE",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "permissions": [
+    "activeTab",
+    "contextMenus",
+    "storage",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "toggle-page-translate": {
+      "suggested_key": {
+        "default": "Alt+T",
+        "mac": "Alt+T"
+      },
+      "description": "Toggle bilingual translation on the current page"
+    }
+  }
+}
