@@ -1,0 +1,10 @@
+[package]
+name = "can-protocol"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Shared peer-to-peer discovery, runtime lease, and IPC envelope contracts for the CAN Suite (CAN PDF, CAN Word, CAN Translate)."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

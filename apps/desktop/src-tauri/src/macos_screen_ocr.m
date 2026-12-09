@@ -58,11 +58,43 @@ static int cgimage_to_bgra(CGImageRef img, uint32_t *out_w, uint32_t *out_h,
     return 1;
 }
 
-int can_macos_capture_primary_screen(uint32_t *out_w, uint32_t *out_h, uint8_t **out_bgra,
-                                     size_t *out_len, char **out_err) {
+static NSScreen *find_active_mouse_screen(void) {
+    NSPoint mouseLoc = [NSEvent mouseLocation];
+    for (NSScreen *screen in [NSScreen screens]) {
+        if (NSPointInRect(mouseLoc, screen.frame)) {
+            return screen;
+        }
+    }
+    return [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
+}
+
+static uint32_t screen_display_id(NSScreen *screen) {
+    if (!screen) return 0;
+    NSNumber *num = screen.deviceDescription[@"NSScreenNumber"];
+    return num ? num.unsignedIntValue : 0;
+}
+
+int can_macos_capture_primary_screen(uint32_t *out_w, uint32_t *out_h, uint32_t *out_display_id,
+                                     uint8_t **out_bgra, size_t *out_len, char **out_err) {
     if (@available(macOS 14.0, *)) {
         __block CGImageRef captured = NULL;
         __block NSString *errMsg = nil;
+        __block NSScreen *targetScreen = nil;
+        __block uint32_t targetDisplayId = 0;
+
+        dispatch_block_t resolveScreen = ^{
+            targetScreen = find_active_mouse_screen();
+            targetDisplayId = screen_display_id(targetScreen);
+        };
+        if ([NSThread isMainThread]) {
+            resolveScreen();
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), resolveScreen);
+        }
+
+        CGFloat scale = targetScreen ? targetScreen.backingScaleFactor : 1.0;
+        if (scale < 1.0) scale = 1.0;
+
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 
         [SCShareableContent
@@ -73,24 +105,34 @@ int can_macos_capture_primary_screen(uint32_t *out_w, uint32_t *out_h, uint8_t *
                                          if (error) {
                                              errMsg = [NSString
                                                  stringWithFormat:
-                                                     @"无法截屏（请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 CAN TRANSLATE）：%@",
+                                                     @"无法截屏（若「系统设置 → 隐私与安全性 → 录屏与系统录音」中已开启仍报错，请先选中 CAN TRANSLATE 点「-」移除后重新勾选）：%@",
                                                      error.localizedDescription ?: @"未知错误"];
                                              dispatch_semaphore_signal(sem);
                                              return;
                                          }
-                                         SCDisplay *display = content.displays.firstObject;
+                                         SCDisplay *display = nil;
+                                         if (targetDisplayId != 0) {
+                                             for (SCDisplay *d in content.displays) {
+                                                 if ((uint32_t)d.displayID == targetDisplayId) {
+                                                     display = d;
+                                                     break;
+                                                 }
+                                             }
+                                         }
+                                         if (!display) {
+                                             display = content.displays.firstObject;
+                                         }
                                          if (!display) {
                                              errMsg = @"未检测到可用显示器";
                                              dispatch_semaphore_signal(sem);
                                              return;
                                          }
+                                         targetDisplayId = (uint32_t)display.displayID;
                                          SCContentFilter *filter = [[SCContentFilter alloc]
                                              initWithDisplay:display
                                             excludingWindows:@[]];
                                          SCStreamConfiguration *cfg =
                                              [[SCStreamConfiguration alloc] init];
-                                         CGFloat scale = [NSScreen mainScreen].backingScaleFactor;
-                                         if (scale < 1.0) scale = 1.0;
                                          cfg.width = (size_t)(display.width * scale);
                                          cfg.height = (size_t)(display.height * scale);
                                          cfg.showsCursor = NO;
@@ -125,6 +167,9 @@ int can_macos_capture_primary_screen(uint32_t *out_w, uint32_t *out_h, uint8_t *
         }
         int ok = cgimage_to_bgra(captured, out_w, out_h, out_bgra, out_len);
         CGImageRelease(captured);
+        if (ok && out_display_id) {
+            *out_display_id = targetDisplayId;
+        }
         if (!ok && out_err) {
             *out_err = dup_nsstring(@"转换截屏像素缓冲失败");
         }
@@ -167,6 +212,9 @@ int can_macos_ocr_bgra(const uint8_t *bgra, uint32_t width, uint32_t height,
         VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc] init];
         req.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
         req.usesLanguageCorrection = YES;
+        if (@available(macOS 13.0, *)) {
+            req.automaticallyDetectsLanguage = YES;
+        }
         req.recognitionLanguages = @[ @"zh-Hans", @"zh-Hant", @"en-US", @"ja-JP", @"ko-KR" ];
 
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:img

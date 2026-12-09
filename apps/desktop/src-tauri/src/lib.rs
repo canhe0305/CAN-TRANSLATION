@@ -1,4 +1,5 @@
 mod audio_capture;
+mod ecosystem_bridge;
 mod quick_capture;
 mod screen_ocr;
 
@@ -43,6 +44,7 @@ mod macos_fullscreen {
             callback: FullscreenCb,
             ctx: *mut c_void,
         );
+        fn can_macos_configure_snip_window(ns_window_ptr: *mut c_void, display_id: u32);
     }
 
     extern "C" fn on_fullscreen_change(is_fullscreen: bool, ctx: *mut c_void) {
@@ -58,6 +60,14 @@ mod macos_fullscreen {
             let ctx = Box::into_raw(Box::new(app)) as *mut c_void;
             unsafe {
                 can_macos_configure_fullscreen(ns_win, on_fullscreen_change, ctx);
+            }
+        }
+    }
+
+    pub fn configure_snip(window: &tauri::WebviewWindow, display_id: u32) {
+        if let Ok(ns_win) = window.ns_window() {
+            unsafe {
+                can_macos_configure_snip_window(ns_win, display_id);
             }
         }
     }
@@ -597,6 +607,7 @@ fn set_ui_language(
 
 #[tauri::command]
 fn app_quit(app: tauri::AppHandle) {
+    can_protocol::remove_runtime_lease(can_protocol::APP_ID_TRANSLATE);
     app.exit(0);
 }
 
@@ -1362,15 +1373,94 @@ fn ensure_snip_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, St
     if let Some(win) = app.get_webview_window("snip") {
         return Ok(win);
     }
-    WebviewWindowBuilder::new(app, "snip", WebviewUrl::App("index.html#snip".into()))
+    let builder = WebviewWindowBuilder::new(app, "snip", WebviewUrl::App("index.html#snip".into()))
         .title("CAN Screenshot Snip")
-        .fullscreen(true)
         .decorations(false)
         .skip_taskbar(true)
         .always_on_top(true)
-        .visible(false)
+        .visible(false);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.fullscreen(true);
+    builder
         .build()
         .map_err(|e| format!("创建截屏窗口失败：{e}"))
+}
+
+fn present_snip_window_on_main(
+    app: &tauri::AppHandle,
+    display_id: u32,
+    data_url: String,
+) -> Result<(), String> {
+    let snip = ensure_snip_window(app)?;
+    #[cfg(target_os = "macos")]
+    {
+        snip.show().map_err(|e| e.to_string())?;
+        // Configure level & frame AFTER show() and without set_always_on_top(),
+        // because set_always_on_top() resets NSWindow level down to NSFloatingWindowLevel
+        // below the macOS menu bar.
+        macos_fullscreen::configure_snip(&snip, display_id);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = display_id;
+        let _ = snip.set_fullscreen(true);
+        let _ = snip.set_always_on_top(true);
+        snip.show().map_err(|e| e.to_string())?;
+        let _ = snip.set_focus();
+    }
+    let _ = snip.emit("snip:ready", serde_json::json!({ "image": data_url }));
+    Ok(())
+}
+
+async fn run_screenshot_snip_flow(app: tauri::AppHandle) -> Result<(), String> {
+    let mut main_was_visible = false;
+    if let Some(q) = app.get_webview_window("quick") {
+        let _ = q.hide();
+    }
+    if let Some(m) = app.get_webview_window("main") {
+        if m.is_visible().unwrap_or(false) {
+            main_was_visible = true;
+            let _ = m.hide();
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+    let capture_res = tokio::task::spawn_blocking(|| -> Result<_, String> {
+        let raw = screen_ocr::capture_primary_screen()?;
+        let preview = raw.to_fast_preview_data_url()?;
+        Ok((raw, preview))
+    })
+    .await
+    .map_err(|e| format!("截屏线程异常：{e}"))
+    .and_then(|r| r);
+
+    let (raw, data_url) = match capture_res {
+        Ok(pair) => pair,
+        Err(err) => {
+            if main_was_visible {
+                if let Some(m) = app.get_webview_window("main") {
+                    let _ = m.show();
+                    let _ = m.set_focus();
+                }
+            }
+            return Err(err);
+        }
+    };
+
+    let display_id = raw.display_id;
+    if let Some(st) = app.try_state::<AppState>() {
+        if let Ok(mut guard) = st.last_screen.lock() {
+            *guard = Some(raw);
+        }
+        if let Ok(mut guard) = st.last_screen_png.lock() {
+            *guard = Some(data_url.clone());
+        }
+    }
+
+    // Never wrap WebviewWindowBuilder::build() in app.run_on_main_thread():
+    // Tauri v2 already proxies window creation to the main event loop, and calling
+    // it from inside run_on_main_thread() self-deadlocks the main thread on macOS.
+    present_snip_window_on_main(&app, display_id, data_url)
 }
 
 #[tauri::command]
@@ -1399,12 +1489,24 @@ async fn open_subtitle_window(app: tauri::AppHandle, state: State<'_, AppState>)
         let app_clone = app.clone();
         let _ = app.emit("litert:audio-warmup", serde_json::json!({ "status": "warming" }));
         tauri::async_runtime::spawn(async move {
-            if let Ok(ams) = litert.warmup_audio(&model_id).await {
-                audio_warmed.store(true, Ordering::Relaxed);
-                let _ = app_clone.emit(
-                    "litert:audio-warmup",
-                    serde_json::json!({ "status": "ready", "duration_ms": ams }),
-                );
+            match litert.warmup_audio(&model_id).await {
+                Ok(ams) => {
+                    audio_warmed.store(true, Ordering::Relaxed);
+                    let _ = app_clone.emit(
+                        "litert:audio-warmup",
+                        serde_json::json!({ "status": "ready", "duration_ms": ams }),
+                    );
+                }
+                Err(err) => {
+                    let _ = app_clone.emit(
+                        "litert:audio-warmup",
+                        serde_json::json!({ "status": "error", "detail": err.to_string() }),
+                    );
+                    let _ = app_clone.emit(
+                        "subtitle:error",
+                        format!("音频引擎预热失败（请确认已下载本地 Gemma 4 模型）：{err}"),
+                    );
+                }
             }
         });
     }
@@ -1417,44 +1519,14 @@ fn get_last_screenshot_png(state: State<'_, AppState>) -> Option<String> {
 }
 
 #[tauri::command]
-async fn start_screenshot_snip(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    if let Some(q) = app.get_webview_window("quick") {
-        let _ = q.hide();
-    }
-    if let Some(m) = app.get_webview_window("main") {
-        if m.is_visible().unwrap_or(false) {
-            let _ = m.hide();
-            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-        }
-    }
-
-    let (raw, data_url) = tokio::task::spawn_blocking(|| -> Result<_, String> {
-        let raw = screen_ocr::capture_primary_screen()?;
-        let preview = raw.to_fast_preview_data_url()?;
-        Ok((raw, preview))
-    })
-    .await
-    .map_err(|e| format!("截屏线程异常：{e}"))??;
-
-    if let Ok(mut guard) = state.last_screen.lock() {
-        *guard = Some(raw);
-    }
-    if let Ok(mut guard) = state.last_screen_png.lock() {
-        *guard = Some(data_url.clone());
-    }
-
-    let snip = ensure_snip_window(&app)?;
-    let _ = snip.set_fullscreen(true);
-    let _ = snip.set_always_on_top(true);
-    snip.show().map_err(|e| e.to_string())?;
-    let _ = snip.set_focus();
-    let _ = snip.emit("snip:ready", serde_json::json!({ "image": data_url }));
-    Ok(())
+async fn start_screenshot_snip(app: tauri::AppHandle, _state: State<'_, AppState>) -> Result<(), String> {
+    run_screenshot_snip_flow(app).await
 }
 
 #[tauri::command]
 fn cancel_screenshot_snip(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(snip) = app.get_webview_window("snip") {
+        let _ = snip.emit("snip:reset", ());
         let _ = snip.hide();
     }
     Ok(())
@@ -2111,7 +2183,12 @@ pub fn run() {
 
             app.manage(state);
 
-            // Register global screenshot-translate shortcut (best-effort, Ctrl+Alt+S).
+            // Register CAN Suite peer manifest (~/.can/apps/can-translate.json) and start
+            // the local loopback translation service (~/.can/runtime/can-translate.json).
+            ecosystem_bridge::register_self_manifest();
+            ecosystem_bridge::spawn_loopback_server(app.handle().clone());
+
+            // Register global screenshot-translate shortcut (best-effort, Ctrl+Alt+S / Command+Shift+S).
             {
                 let snip_app = app.handle().clone();
                 let _ = app.global_shortcut().on_shortcut(
@@ -2121,29 +2198,8 @@ pub fn run() {
                             return;
                         }
                         let handle = snip_app.clone();
-                        std::thread::spawn(move || {
-                            if let Ok(raw) = screen_ocr::capture_primary_screen() {
-                                if let Ok(data_url) = raw.to_fast_preview_data_url() {
-                                    if let Some(st) = handle.try_state::<AppState>() {
-                                        if let Ok(mut g) = st.last_screen.lock() {
-                                            *g = Some(raw);
-                                        }
-                                        if let Ok(mut g) = st.last_screen_png.lock() {
-                                            *g = Some(data_url.clone());
-                                        }
-                                    }
-                                    if let Ok(snip) = ensure_snip_window(&handle) {
-                                        let _ = snip.set_fullscreen(true);
-                                        let _ = snip.set_always_on_top(true);
-                                        let _ = snip.show();
-                                        let _ = snip.set_focus();
-                                        let _ = snip.emit(
-                                            "snip:ready",
-                                            serde_json::json!({ "image": data_url }),
-                                        );
-                                    }
-                                }
-                            }
+                        tauri::async_runtime::spawn(async move {
+                            let _ = run_screenshot_snip_flow(handle).await;
                         });
                     },
                 );
@@ -2173,7 +2229,8 @@ pub fn run() {
             .inner_size(1080.0, 720.0)
             .min_inner_size(760.0, 540.0)
             .resizable(true)
-            .maximizable(true);
+            .maximizable(true)
+            .visible(!ecosystem_bridge::is_headless_launch());
             #[cfg(target_os = "macos")]
             let main_builder = main_builder
                 .decorations(true)
@@ -2248,30 +2305,8 @@ pub fn run() {
                         }
                         "tray_snip" => {
                             let handle = app_handle.clone();
-                            std::thread::spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(120));
-                                if let Ok(raw) = screen_ocr::capture_primary_screen() {
-                                    if let Ok(data_url) = raw.to_fast_preview_data_url() {
-                                        if let Some(st) = handle.try_state::<AppState>() {
-                                            if let Ok(mut g) = st.last_screen.lock() {
-                                                *g = Some(raw);
-                                            }
-                                        }
-                                        let h2 = handle.clone();
-                                        let _ = handle.run_on_main_thread(move || {
-                                            if let Some(snip) = h2.get_webview_window("snip") {
-                                                let _ = snip.set_fullscreen(true);
-                                                let _ = snip.set_always_on_top(true);
-                                                let _ = snip.show();
-                                                let _ = snip.set_focus();
-                                                let _ = snip.emit(
-                                                    "snip:ready",
-                                                    serde_json::json!({ "image": data_url }),
-                                                );
-                                            }
-                                        });
-                                    }
-                                }
+                            tauri::async_runtime::spawn(async move {
+                                let _ = run_screenshot_snip_flow(handle).await;
                             });
                         }
                         "tray_main" => {
@@ -2292,6 +2327,7 @@ pub fn run() {
                             });
                         }
                         "tray_quit" => {
+                            can_protocol::remove_runtime_lease(can_protocol::APP_ID_TRANSLATE);
                             app_handle.exit(0);
                         }
                         _ => {}

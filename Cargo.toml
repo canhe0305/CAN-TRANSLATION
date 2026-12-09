@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/can-protocol",
     "crates/can-translate-core",
     "crates/can-translate-platform",
     "crates/can-translate-providers",

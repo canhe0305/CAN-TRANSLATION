@@ -35,11 +35,14 @@ export function SnipWindow() {
   const [errorMsg, setErrorMsg] = useState("");
 
   useEffect(() => {
-    void getLastScreenshotPng()
-      .then((img) => {
-        if (img) setImageUrl(img);
-      })
-      .catch(() => {});
+    const syncLatestImage = () => {
+      void getLastScreenshotPng()
+        .then((img) => {
+          if (img) setImageUrl(img);
+        })
+        .catch(() => {});
+    };
+    syncLatestImage();
 
     const unlisten = listen<{ image: string }>("snip:ready", (ev) => {
       setImageUrl(ev.payload.image);
@@ -52,15 +55,31 @@ export function SnipWindow() {
       setCopied(false);
       setErrorMsg("");
     });
+    const unlistenReset = listen("snip:reset", () => {
+      setStartPt(null);
+      setCurrPt(null);
+      setLockedRect(null);
+      setBoxes([]);
+      setShowOriginal(false);
+      setBusy(false);
+      setCopied(false);
+      setErrorMsg("");
+    });
+    const onFocus = () => {
+      syncLatestImage();
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         void cancelScreenshotSnip();
       }
     };
+    window.addEventListener("focus", onFocus);
     window.addEventListener("keydown", onKeyDown);
     return () => {
       void unlisten.then((f) => f());
+      void unlistenReset.then((f) => f());
+      window.removeEventListener("focus", onFocus);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
@@ -218,8 +237,12 @@ export function SnipWindow() {
           {/* In-place translated text overlay directly on top of each OCR line */}
           {!showOriginal &&
             boxes.map((b, idx) => {
-              const pxH = Math.max(18, b.h * activeRect.height);
-              const fontSize = Math.max(12, Math.min(28, Math.round(pxH * 0.72)));
+              const pxH = Math.max(16, b.h * activeRect.height);
+              const pxW = Math.max(40, b.w * activeRect.width);
+              const estCharsPerLine = Math.max(6, Math.floor(pxW / 10));
+              const linesNeeded = Math.max(1, Math.ceil(b.translated.length / estCharsPerLine));
+              const fitFont = Math.floor((pxH * 0.82) / linesNeeded);
+              const fontSize = Math.max(11, Math.min(24, Math.min(Math.round(pxH * 0.7), fitFont)));
               return (
                 <div
                   key={idx}
@@ -228,20 +251,23 @@ export function SnipWindow() {
                     position: "absolute",
                     left: `${b.x * 100}%`,
                     top: `${b.y * 100}%`,
-                    minWidth: `${b.w * 100}%`,
-                    maxWidth: `${(1 - b.x) * 100}%`,
+                    width: `${Math.min(1 - b.x, Math.max(b.w, 0.12)) * 100}%`,
                     minHeight: `${b.h * 100}%`,
-                    background: "rgba(248, 250, 248, 0.96)",
+                    boxSizing: "border-box",
+                    background: "rgba(248, 250, 248, 0.95)",
+                    backdropFilter: "blur(4px)",
                     color: "#141614",
                     fontSize,
-                    lineHeight: 1.25,
+                    lineHeight: 1.2,
                     fontWeight: 500,
-                    padding: "2px 6px",
+                    padding: "2px 5px",
                     borderRadius: 4,
-                    boxShadow: "0 1px 4px rgba(0,0,0,0.25)",
+                    boxShadow: "0 1px 4px rgba(0,0,0,0.28)",
                     whiteSpace: "pre-wrap",
                     wordBreak: "break-word",
+                    overflowWrap: "anywhere",
                     userSelect: "text",
+                    zIndex: idx + 1,
                   }}
                 >
                   {b.translated}
@@ -306,21 +332,41 @@ export function SnipWindow() {
 
       {!lockedRect && (
         <div
+          onMouseDown={(e) => e.stopPropagation()}
           style={{
             position: "fixed",
             top: 18,
             left: "50%",
             transform: "translateX(-50%)",
-            background: "rgba(18, 20, 22, 0.88)",
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            background: "rgba(18, 20, 22, 0.90)",
             color: "#f4f6f4",
             padding: "7px 14px",
             borderRadius: 999,
             fontSize: 13,
             border: "1px solid rgba(255,255,255,0.16)",
-            pointerEvents: "none",
+            zIndex: 999,
           }}
         >
-          {errorMsg ? sn.errorBanner(errorMsg) : sn.guideBanner}
+          <span style={{ pointerEvents: "none" }}>
+            {errorMsg ? sn.errorBanner(errorMsg) : sn.guideBanner}
+          </span>
+          <button
+            onClick={() => void cancelScreenshotSnip()}
+            style={{
+              background: "rgba(220, 38, 38, 0.85)",
+              color: "#fff",
+              border: "none",
+              borderRadius: 999,
+              padding: "3px 10px",
+              fontSize: 12,
+              cursor: "pointer",
+            }}
+          >
+            ESC
+          </button>
         </div>
       )}
     </div>

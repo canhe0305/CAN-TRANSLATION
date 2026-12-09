@@ -19,10 +19,12 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
 @property(nonatomic, strong) SCStream *scStream API_AVAILABLE(macos(12.3));
 @property(nonatomic, strong) AVAudioEngine *audioEngine;
 @property(nonatomic, strong) dispatch_queue_t audioQueue;
+@property(nonatomic, strong) dispatch_queue_t videoDropQueue;
 @end
 
 @implementation CanMacAudioSession {
     atomic_bool _stopped;
+    atomic_bool _receivedAudioFrame;
 }
 
 - (instancetype)initWithIsMic:(BOOL)isMic
@@ -36,7 +38,9 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
         _onErr = onErr;
         _ctx = ctx;
         atomic_init(&_stopped, false);
+        atomic_init(&_receivedAudioFrame, false);
         _audioQueue = dispatch_queue_create("app.can.translate.audio", DISPATCH_QUEUE_SERIAL);
+        _videoDropQueue = dispatch_queue_create("app.can.translate.video_drop", DISPATCH_QUEUE_SERIAL);
     }
     return self;
 }
@@ -73,7 +77,7 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
 - (void)startMic {
     AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
     if (status == AVAuthorizationStatusDenied || status == AVAuthorizationStatusRestricted) {
-        [self emitError:@"请在「系统设置 → 隐私与安全性 → 麦克风」中允许 CAN TRANSLATE 访问麦克风"];
+        [self emitError:@"请在「系统设置 → 隐私与安全性 → 麦克风」中允许 CAN TRANSLATE 访问麦克风（若已开启但仍无效，请先移除再重新添加）"];
         return;
     }
     if (status == AVAuthorizationStatusNotDetermined) {
@@ -91,7 +95,11 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
                                  }];
         return;
     }
-    [self startAudioEngineMic];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!atomic_load(&self->_stopped)) {
+            [self startAudioEngineMic];
+        }
+    });
 }
 
 - (void)startAudioEngineMic {
@@ -101,6 +109,9 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
     AVAudioEngine *engine = [[AVAudioEngine alloc] init];
     AVAudioInputNode *input = engine.inputNode;
     AVAudioFormat *fmt = [input outputFormatForBus:0];
+    if (!fmt || fmt.sampleRate <= 0 || fmt.channelCount == 0) {
+        fmt = [input inputFormatForBus:0];
+    }
     if (!fmt || fmt.sampleRate <= 0 || fmt.channelCount == 0) {
         [self emitError:@"未检测到可用的麦克风输入设备"];
         return;
@@ -148,6 +159,7 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
                          free(mono);
                      }];
 
+    [engine prepare];
     NSError *err = nil;
     if (![engine startAndReturnError:&err]) {
         [input removeTapOnBus:0];
@@ -161,7 +173,7 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
 - (void)startScreenCaptureAudio {
     if (@available(macOS 13.0, *)) {
         [SCShareableContent
-            getShareableContentExcludingDesktopWindows:NO
+            getShareableContentExcludingDesktopWindows:YES
                                    onScreenWindowsOnly:NO
                                      completionHandler:^(SCShareableContent *content,
                                                          NSError *error) {
@@ -172,7 +184,7 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
                                              NSString *desc = error.localizedDescription ?: @"未知错误";
                                              [self emitError:
                                                        [NSString stringWithFormat:
-                                                                     @"无法获取系统音频（请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 CAN TRANSLATE）：%@",
+                                                                     @"无法获取系统音频（若「系统设置 → 隐私与安全性 → 录屏与系统录音」中已开启仍报错，请先选中 CAN TRANSLATE 点「-」移除后重新勾选）：%@",
                                                                      desc]];
                                              return;
                                          }
@@ -188,8 +200,8 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
                                              [[SCStreamConfiguration alloc] init];
                                          cfg.capturesAudio = YES;
                                          cfg.excludesCurrentProcessAudio = YES;
-                                         cfg.sampleRate = 16000;
-                                         cfg.channelCount = 1;
+                                         cfg.sampleRate = 48000;
+                                         cfg.channelCount = 2;
                                          cfg.width = 2;
                                          cfg.height = 2;
                                          cfg.minimumFrameInterval = CMTimeMake(1, 1);
@@ -197,6 +209,11 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
                                          SCStream *stream = [[SCStream alloc] initWithFilter:filter
                                                                                configuration:cfg
                                                                                     delegate:self];
+                                         NSError *addScreenErr = nil;
+                                         [stream addStreamOutput:self
+                                                            type:SCStreamOutputTypeScreen
+                                              sampleHandlerQueue:self.videoDropQueue
+                                                           error:&addScreenErr];
                                          NSError *addErr = nil;
                                          if (![stream addStreamOutput:self
                                                                  type:SCStreamOutputTypeAudio
@@ -210,10 +227,13 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
                                          }
                                          self.scStream = stream;
                                          [stream startCaptureWithCompletionHandler:^(NSError *startErr) {
-                                             if (startErr && !atomic_load(&self->_stopped)) {
+                                             if (atomic_load(&self->_stopped)) {
+                                                 return;
+                                             }
+                                             if (startErr) {
                                                  [self emitError:
                                                            [NSString stringWithFormat:
-                                                                         @"启动 ScreenCaptureKit 系统内录失败：%@",
+                                                                         @"启动系统内录失败（若已开启「录屏与系统录音」仍失败，请移除旧授权后重新添加）：%@",
                                                                          startErr.localizedDescription ?: @"未知错误"]];
                                              }
                                          }];
@@ -300,6 +320,31 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
                 }
                 frames = usable;
             }
+        } else if (!isFloat && bits == 32) {
+            if (isNonInterleaved && abl->mNumberBuffers >= channels) {
+                for (size_t f = 0; f < frames; f++) {
+                    float sum = 0.0f;
+                    for (uint32_t c = 0; c < channels; c++) {
+                        const int32_t *chData = (const int32_t *)abl->mBuffers[c].mData;
+                        if (chData && f * sizeof(int32_t) < abl->mBuffers[c].mDataByteSize) {
+                            sum += (float)chData[f] / 2147483648.0f;
+                        }
+                    }
+                    mono[f] = sum / (float)channels;
+                }
+            } else if (abl->mNumberBuffers >= 1 && abl->mBuffers[0].mData) {
+                const int32_t *interleaved = (const int32_t *)abl->mBuffers[0].mData;
+                size_t maxFrames = abl->mBuffers[0].mDataByteSize / (sizeof(int32_t) * channels);
+                size_t usable = frames < maxFrames ? frames : maxFrames;
+                for (size_t f = 0; f < usable; f++) {
+                    float sum = 0.0f;
+                    for (uint32_t c = 0; c < channels; c++) {
+                        sum += (float)interleaved[f * channels + c] / 2147483648.0f;
+                    }
+                    mono[f] = sum / (float)channels;
+                }
+                frames = usable;
+            }
         } else if (!isFloat && bits == 16) {
             if (isNonInterleaved && abl->mNumberBuffers >= channels) {
                 for (size_t f = 0; f < frames; f++) {
@@ -348,9 +393,12 @@ typedef void (*CanAudioErrorCallback)(const char *err_utf8, void *ctx);
 - (void)stop {
     atomic_store(&_stopped, true);
     if (self.audioEngine) {
-        [self.audioEngine.inputNode removeTapOnBus:0];
-        [self.audioEngine stop];
+        AVAudioEngine *engine = self.audioEngine;
         self.audioEngine = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [engine.inputNode removeTapOnBus:0];
+            [engine stop];
+        });
     }
     if (@available(macOS 13.0, *)) {
         if (self.scStream) {

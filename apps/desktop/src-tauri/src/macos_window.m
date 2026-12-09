@@ -86,3 +86,38 @@ void can_macos_configure_fullscreen(void *ns_window_ptr, CanFullscreenCallback c
                  object:win];
     });
 }
+
+void can_macos_configure_snip_window(void *ns_window_ptr, uint32_t display_id) {
+    if (!ns_window_ptr) {
+        return;
+    }
+    NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSScreen *targetScreen = nil;
+        if (display_id != 0) {
+            for (NSScreen *s in [NSScreen screens]) {
+                NSNumber *num = s.deviceDescription[@"NSScreenNumber"];
+                if (num && num.unsignedIntValue == display_id) {
+                    targetScreen = s;
+                    break;
+                }
+            }
+        }
+        if (!targetScreen) {
+            targetScreen = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
+        }
+        // NSStatusWindowLevel + 1 (26): covers menu bar (24) & Dock (20),
+        // without blocking macOS system permission dialogs or Force Quit.
+        win.level = NSStatusWindowLevel + 1;
+        win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                 NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                 NSWindowCollectionBehaviorTransient;
+        win.hasShadow = NO;
+        win.hidesOnDeactivate = NO;
+        if (targetScreen) {
+            [win setFrame:targetScreen.frame display:YES];
+        }
+        [NSApp activateIgnoringOtherApps:YES];
+        [win makeKeyAndOrderFront:nil];
+    });
+}

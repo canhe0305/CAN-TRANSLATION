@@ -268,10 +268,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "can-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "can-translate"
 version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
+ "can-protocol",
  "can-translate-core",
  "can-translate-platform",
  "can-translate-providers",

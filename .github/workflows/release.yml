@@ -96,6 +96,7 @@ jobs:
           mkdir -p tmp_rt
           curl -fSL "https://github.com/google-ai-edge/LiteRT-LM/releases/download/v0.20.1/litert_lm_c_api-1.1.0.zip" -o tmp_rt/litert_lm_c_api.zip
           unzip -j tmp_rt/litert_lm_c_api.zip "lib/macos_arm64/liblitert-lm.dylib" -d apps/desktop/src-tauri/resources/
+          codesign --force --sign - apps/desktop/src-tauri/resources/liblitert-lm.dylib
           rm -rf tmp_rt
           ls -lh apps/desktop/src-tauri/resources/
 

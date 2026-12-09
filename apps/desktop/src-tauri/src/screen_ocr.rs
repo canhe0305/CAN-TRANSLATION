@@ -15,6 +15,7 @@ pub struct OcrLineBox {
 pub struct RawScreenCapture {
     pub width: u32,
     pub height: u32,
+    pub display_id: u32,
     /// Top-down BGRA8 pixel buffer (4 bytes per pixel).
     pub bgra: Vec<u8>,
 }
@@ -95,6 +96,7 @@ impl RawScreenCapture {
         Ok(Self {
             width: cw,
             height: ch,
+            display_id: self.display_id,
             bgra: cropped,
         })
     }
@@ -141,6 +143,7 @@ mod imp {
         fn can_macos_capture_primary_screen(
             out_w: *mut u32,
             out_h: *mut u32,
+            out_display_id: *mut u32,
             out_bgra: *mut *mut u8,
             out_len: *mut usize,
             out_err: *mut *mut c_char,
@@ -172,12 +175,20 @@ mod imp {
     pub fn capture_primary_screen() -> Result<RawScreenCapture, String> {
         let mut w: u32 = 0;
         let mut h: u32 = 0;
+        let mut display_id: u32 = 0;
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: usize = 0;
         let mut err_ptr: *mut c_char = std::ptr::null_mut();
 
         let ok = unsafe {
-            can_macos_capture_primary_screen(&mut w, &mut h, &mut ptr, &mut len, &mut err_ptr)
+            can_macos_capture_primary_screen(
+                &mut w,
+                &mut h,
+                &mut display_id,
+                &mut ptr,
+                &mut len,
+                &mut err_ptr,
+            )
         };
         if ok == 0 || ptr.is_null() || len == 0 {
             if !ptr.is_null() {
@@ -192,6 +203,7 @@ mod imp {
         Ok(RawScreenCapture {
             width: w,
             height: h,
+            display_id,
             bgra,
         })
     }
@@ -332,6 +344,7 @@ mod imp {
             Ok(RawScreenCapture {
                 width: width as u32,
                 height: height as u32,
+                display_id: 0,
                 bgra,
             })
         }

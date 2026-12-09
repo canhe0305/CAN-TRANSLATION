@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 const TARGET_RATE: usize = 16_000;
-const SPEECH_RMS_THRESHOLD: f32 = 0.022;
+const SPEECH_RMS_THRESHOLD: f32 = 0.008;
 const VOICED_PACKETS_TO_TRIGGER: u32 = 2;
 const SOFT_PAUSE_MS: u64 = 240;
 const SILENCE_CUT_MS: u64 = 380;
@@ -57,7 +57,7 @@ impl SpeechVad {
     ) {
         let rms = compute_rms(mono);
         if self.last_level_sent.elapsed() >= Duration::from_millis(80) {
-            let _ = tx.send(AudioCaptureEvent::Level((rms * 6.0).min(1.0)));
+            let _ = tx.send(AudioCaptureEvent::Level((rms * 10.0).min(1.0)));
             self.last_level_sent = Instant::now();
         }
 

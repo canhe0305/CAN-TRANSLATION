@@ -395,7 +395,12 @@ export function MainWindow() {
               <button
                 className="cans-icon-btn"
                 title={m.snipTitle(snipShortcut)}
-                onClick={() => void startScreenshotSnip()}
+                onClick={() => {
+                  setErrorBanner(null);
+                  void startScreenshotSnip().catch((err) => {
+                    setErrorBanner(String(err));
+                  });
+                }}
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M4 8V6a2 2 0 0 1 2-2h2" />
