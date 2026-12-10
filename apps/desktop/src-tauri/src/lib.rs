@@ -14,8 +14,9 @@ use can_translate_platform::{detect_device_capabilities, DeviceCapabilities};
 use can_translate_providers::{
     delete_litert_model, download_model_with_progress, AnthropicConfig, AnthropicProvider,
     DownloadEvent, LiteRtBackend, LiteRtConfig, LiteRtProvider, OllamaConfig, OllamaProvider,
-    OpenAiCompatibleProvider, OpenAiConfig, ANTHROPIC_PROVIDER_ID, DEFAULT_ANTHROPIC_ENDPOINT,
-    DEFAULT_OLLAMA_ENDPOINT, LITERT_PROVIDER_ID, OLLAMA_PROVIDER_ID,
+    OpenAiCompatibleProvider, OpenAiConfig, RemoteCanConfig, RemoteCanProvider,
+    ANTHROPIC_PROVIDER_ID, DEFAULT_ANTHROPIC_ENDPOINT, DEFAULT_OLLAMA_ENDPOINT, LITERT_PROVIDER_ID,
+    OLLAMA_PROVIDER_ID, REMOTE_CAN_PROVIDER_ID,
 };
 use can_translate_storage::{CredentialStore, HistoryRecord, LocalStorage, OsCredentialStore};
 use serde::{Deserialize, Serialize};
@@ -380,6 +381,33 @@ impl AppState {
                     reg.register(Arc::new(oa) as Arc<dyn TranslationProvider>);
                 }
             }
+        }
+
+        let remote_url = self
+            .storage
+            .get_setting("remote_can.base_url")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let remote_model = self
+            .storage
+            .get_setting("remote_can.model")
+            .ok()
+            .flatten()
+            .filter(|m| !m.trim().is_empty());
+        let remote_key = self
+            .creds
+            .get_api_key(REMOTE_CAN_PROVIDER_ID)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if let Ok(rc) = RemoteCanProvider::new(RemoteCanConfig {
+            base_url: remote_url,
+            api_key: remote_key,
+            default_model: remote_model,
+            ..RemoteCanConfig::new("", "")
+        }) {
+            reg.register(Arc::new(rc) as Arc<dyn TranslationProvider>);
         }
 
         if let Ok(mut guard) = self.registry.write() {
@@ -2142,6 +2170,207 @@ fn regenerate_local_api_key(state: tauri::State<'_, AppState>) -> ecosystem_brid
     ecosystem_bridge::get_local_api_info(&state)
 }
 
+#[derive(Serialize, Clone)]
+pub struct RemoteCanInfo {
+    pub base_url: String,
+    pub model: String,
+    pub has_key: bool,
+    pub verified: bool,
+    pub is_active: bool,
+}
+
+#[derive(Serialize)]
+pub struct RemoteCanTestResult {
+    pub reachable: bool,
+    pub latency_ms: u64,
+    pub detail: String,
+    pub models: Vec<ModelInfo>,
+}
+
+#[tauri::command]
+fn get_service_mode_info(state: tauri::State<'_, AppState>) -> ecosystem_bridge::ServiceModeInfo {
+    ecosystem_bridge::get_service_mode_info(&state)
+}
+
+#[tauri::command]
+#[allow(non_snake_case)]
+fn set_service_mode_config(
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+    port: Option<u16>,
+    bindMode: Option<String>,
+) -> ecosystem_bridge::ServiceModeInfo {
+    ecosystem_bridge::set_service_mode_config(&state, enabled, port, bindMode)
+}
+
+#[tauri::command]
+fn get_remote_can_config(state: tauri::State<'_, AppState>) -> RemoteCanInfo {
+    let base_url = state
+        .storage
+        .get_setting("remote_can.base_url")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let model = state
+        .storage
+        .get_setting("remote_can.model")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "can-translate-local".to_string());
+    let has_key = state
+        .creds
+        .get_api_key(REMOTE_CAN_PROVIDER_ID)
+        .ok()
+        .flatten()
+        .map(|k| !k.trim().is_empty())
+        .unwrap_or(false);
+    let verified = state
+        .storage
+        .get_setting("remote_can.verified")
+        .ok()
+        .flatten()
+        .map(|v| v == "true")
+        .unwrap_or(false);
+    let is_active = state
+        .storage
+        .get_setting("general.default_provider")
+        .ok()
+        .flatten()
+        .map(|p| p == REMOTE_CAN_PROVIDER_ID)
+        .unwrap_or(false);
+
+    RemoteCanInfo {
+        base_url,
+        model,
+        has_key,
+        verified,
+        is_active,
+    }
+}
+
+#[tauri::command]
+#[allow(non_snake_case)]
+async fn test_remote_can_connection(
+    state: tauri::State<'_, AppState>,
+    baseUrl: String,
+    apiKey: Option<String>,
+) -> Result<RemoteCanTestResult, String> {
+    let cleaned_url = baseUrl.trim().to_string();
+    if cleaned_url.is_empty() {
+        return Ok(RemoteCanTestResult {
+            reachable: false,
+            latency_ms: 0,
+            detail: "请输入远程 CAN 设备地址（例如 Tailscale HTTPS 地址或局域网 IP）".to_string(),
+            models: Vec::new(),
+        });
+    }
+    let key = match apiKey {
+        Some(k) if !k.trim().is_empty() => k.trim().to_string(),
+        _ => state
+            .creds
+            .get_api_key(REMOTE_CAN_PROVIDER_ID)
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    };
+    let provider = RemoteCanProvider::new(RemoteCanConfig::new(cleaned_url, key))
+        .map_err(|e| e.to_string())?;
+    let started = std::time::Instant::now();
+    let status = provider.check_connection().await.map_err(|e| e.to_string())?;
+    let latency_ms = started.elapsed().as_millis() as u64;
+    if !status.reachable {
+        return Ok(RemoteCanTestResult {
+            reachable: false,
+            latency_ms,
+            detail: status
+                .detail
+                .unwrap_or_else(|| "远程设备未就绪或不可达".to_string()),
+            models: Vec::new(),
+        });
+    }
+    match provider.list_models().await {
+        Ok(models) => Ok(RemoteCanTestResult {
+            reachable: true,
+            latency_ms,
+            detail: status
+                .detail
+                .unwrap_or_else(|| "已连接远程 CAN Translate 服务".to_string()),
+            models,
+        }),
+        Err(e) => Ok(RemoteCanTestResult {
+            reachable: false,
+            latency_ms,
+            detail: format!("健康检查通过，但模型列表鉴权失败：{e}"),
+            models: Vec::new(),
+        }),
+    }
+}
+
+#[tauri::command]
+#[allow(non_snake_case)]
+async fn save_remote_can_config(
+    state: tauri::State<'_, AppState>,
+    baseUrl: String,
+    apiKey: Option<String>,
+    model: Option<String>,
+    activate: Option<bool>,
+) -> Result<RemoteCanInfo, String> {
+    let cleaned_url = baseUrl.trim().to_string();
+    if cleaned_url.is_empty() {
+        return Err("远程设备地址不能为空".to_string());
+    }
+    let effective_key = match apiKey {
+        Some(k) if !k.trim().is_empty() => k.trim().to_string(),
+        _ => state
+            .creds
+            .get_api_key(REMOTE_CAN_PROVIDER_ID)
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    };
+    let chosen_model = model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| "can-translate-local".to_string());
+
+    let provider = RemoteCanProvider::new(RemoteCanConfig {
+        default_model: Some(chosen_model.clone()),
+        ..RemoteCanConfig::new(cleaned_url.clone(), effective_key.clone())
+    })
+    .map_err(|e| e.to_string())?;
+
+    let status = provider.check_connection().await.map_err(|e| e.to_string())?;
+    if !status.reachable {
+        return Err(format!(
+            "无法连接远程设备：{}",
+            status.detail.unwrap_or_else(|| "服务不可达".to_string())
+        ));
+    }
+    if let Err(e) = provider.list_models().await {
+        return Err(format!("远程鉴权失败：{e}"));
+    }
+
+    state.storage.set_setting("remote_can.base_url", &cleaned_url)?;
+    state.storage.set_setting("remote_can.model", &chosen_model)?;
+    state.storage.set_setting("remote_can.verified", "true")?;
+    if !effective_key.is_empty() {
+        state.creds.set_api_key(REMOTE_CAN_PROVIDER_ID, &effective_key)?;
+    }
+
+    let should_activate = activate.unwrap_or(false);
+    if should_activate {
+        state
+            .storage
+            .set_setting("general.default_provider", REMOTE_CAN_PROVIDER_ID)?;
+        state
+            .storage
+            .set_setting("general.default_model", &chosen_model)?;
+    }
+    state.rebuild_registry();
+
+    Ok(get_remote_can_config(state))
+}
+
 #[tauri::command]
 fn install_browser_bridge(
     extra_extension_id: Option<String>,
@@ -2443,6 +2672,11 @@ pub fn run() {
             get_local_api_info,
             set_local_api_enabled,
             regenerate_local_api_key,
+            get_service_mode_info,
+            set_service_mode_config,
+            get_remote_can_config,
+            test_remote_can_connection,
+            save_remote_can_config,
             install_browser_bridge,
         ])
         .build(tauri::generate_context!())

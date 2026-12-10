@@ -120,7 +120,7 @@ pub struct TranslateApiRequest {
     pub context: Option<String>,
     #[serde(default)]
     pub provider_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "model")]
     pub model_id: Option<String>,
     /// `"high"` for interactive selection popups, `"normal"` for full-page/document batches.
     #[serde(default = "default_priority")]
@@ -156,6 +156,20 @@ pub struct HealthApiResponse {
     pub provider: String,
     pub model: String,
     pub capabilities: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapabilitiesApiResponse {
+    pub id: String,
+    pub version: String,
+    pub protocol: u32,
+    pub service_mode: bool,
+    pub provider: String,
+    pub model: String,
+    pub capabilities: Vec<String>,
+    pub modes: Vec<String>,
+    pub streaming: bool,
+    pub openai_compatible: bool,
 }
 
 fn default_protocol() -> u32 {

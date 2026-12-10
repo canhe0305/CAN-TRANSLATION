@@ -1,5 +1,6 @@
 mod mcp;
 mod native_host;
+mod serve;
 
 use can_translate_core::{
     ConnectionStatus, DefaultTranslationService, Language, ModelInfo, ProviderRegistry,
@@ -98,6 +99,25 @@ enum Commands {
 
     /// Run Chromium Native Messaging Host bridge for Chrome / Dia browser extension
     NativeHost,
+
+    /// Start headless HTTP/SSE Service Mode server (for Tailscale Serve or remote CAN clients)
+    Serve {
+        /// Bind host (default: 127.0.0.1 for Tailscale Serve; use 0.0.0.0 for direct LAN/Tailnet IP)
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+
+        /// HTTP port to listen on
+        #[arg(long, default_value_t = can_protocol::DEFAULT_TRANSLATE_PORT)]
+        port: u16,
+
+        /// Bearer API key (auto-generated if omitted; pass "" to disable auth on trusted loopback)
+        #[arg(long)]
+        api_key: Option<String>,
+
+        /// Default model ID
+        #[arg(long, default_value = "gemma-4-E2B-it.litertlm")]
+        model: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -592,5 +612,30 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Commands::NativeHost => ExitCode::SUCCESS,
+        Commands::Serve {
+            host,
+            port,
+            api_key,
+            model,
+        } => {
+            let res = serve::run_http_server(
+                service,
+                serve::ServeOptions {
+                    host,
+                    port,
+                    api_key,
+                    default_provider: cli.provider,
+                    default_model: model,
+                },
+            )
+            .await;
+            match res {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("Service Mode failed: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
     }
 }

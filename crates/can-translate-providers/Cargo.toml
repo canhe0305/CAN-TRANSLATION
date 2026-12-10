@@ -8,6 +8,7 @@ authors.workspace = true
 [dependencies]
 async-trait.workspace = true
 base64 = "0.22"
+can-protocol = { path = "../can-protocol" }
 can-translate-core = { path = "../can-translate-core" }
 futures-util.workspace = true
 libloading.workspace = true

@@ -344,3 +344,35 @@ export function installBrowserBridge(
     extraExtensionId: extraExtensionId?.trim() || null,
   });
 }
+
+export function getServiceModeInfo(): Promise<import("./types").ServiceModeInfo> {
+  return invoke("get_service_mode_info");
+}
+
+export function setServiceModeConfig(params: {
+  enabled: boolean;
+  port?: number;
+  bindMode?: string;
+}): Promise<import("./types").ServiceModeInfo> {
+  return invoke("set_service_mode_config", params);
+}
+
+export function getRemoteCanConfig(): Promise<import("./types").RemoteCanInfo> {
+  return invoke("get_remote_can_config");
+}
+
+export function testRemoteCanConnection(params: {
+  baseUrl: string;
+  apiKey?: string;
+}): Promise<import("./types").RemoteCanTestResult> {
+  return invoke("test_remote_can_connection", params);
+}
+
+export function saveRemoteCanConfig(params: {
+  baseUrl: string;
+  apiKey?: string;
+  model?: string;
+  activate?: boolean;
+}): Promise<import("./types").RemoteCanInfo> {
+  return invoke("save_remote_can_config", params);
+}

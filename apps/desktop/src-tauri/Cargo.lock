@@ -323,6 +323,7 @@ version = "0.1.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "can-protocol",
  "can-translate-core",
  "futures-util",
  "libloading 0.8.9",

@@ -140,6 +140,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
+ "uuid",
 ]
 
 [[package]]
@@ -168,6 +169,7 @@ version = "0.1.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "can-protocol",
  "can-translate-core",
  "futures-util",
  "libloading",

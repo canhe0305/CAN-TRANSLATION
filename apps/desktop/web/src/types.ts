@@ -168,3 +168,40 @@ export interface BrowserBridgeInstallResult {
   host_binary: string;
   extension_id: string;
 }
+
+export interface TailscaleStatus {
+  installed: boolean;
+  running: boolean;
+  dns_name?: string | null;
+  tailnet_ip?: string | null;
+  https_url?: string | null;
+}
+
+export interface ServiceModeInfo {
+  enabled: boolean;
+  running: boolean;
+  bind_mode: string;
+  bind_host: string;
+  port: number;
+  local_endpoint: string;
+  api_key: string;
+  tailscale: TailscaleStatus;
+  tailscale_serve_cmd: string;
+  active_provider: string;
+  active_model: string;
+}
+
+export interface RemoteCanInfo {
+  base_url: string;
+  model: string;
+  has_key: boolean;
+  verified: boolean;
+  is_active: boolean;
+}
+
+export interface RemoteCanTestResult {
+  reachable: boolean;
+  latency_ms: number;
+  detail: string;
+  models: ModelInfo[];
+}

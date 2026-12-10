@@ -1,11 +1,12 @@
 use can_protocol::{
     can_home_dir, now_ms, register_app, write_runtime_lease, AppManifest, CanEnvelope,
-    DetectApiRequest, DetectApiResponse, HealthApiResponse, RuntimeLease, TranslateApiRequest,
-    TranslateApiResponse, APP_ID_TRANSLATE, DEFAULT_TRANSLATE_PORT, PROTOCOL_VERSION,
+    CapabilitiesApiResponse, DetectApiRequest, DetectApiResponse, HealthApiResponse, RuntimeLease,
+    TranslateApiRequest, TranslateApiResponse, APP_ID_TRANSLATE, DEFAULT_TRANSLATE_PORT,
+    PROTOCOL_VERSION,
 };
 use can_translate_core::{
-    detect_language, Language, TranslationEvent, TranslationMode, TranslationRequest,
-    TranslationService,
+    detect_language, Language, TranslationEvent, TranslationMode, TranslationProvider,
+    TranslationRequest, TranslationService,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -26,8 +27,35 @@ pub const NATIVE_HOST_NAME: &str = "app.can.translate";
 pub const CAN_EXTENSION_ID: &str = "hodhmahfbnkcfhiiacbdkpbhoodpjicd";
 const SETTING_LOCAL_API_ENABLED: &str = "local_api.enabled";
 const SETTING_LOCAL_API_KEY: &str = "local_api.key";
+const SETTING_SERVICE_MODE_ENABLED: &str = "service_mode.enabled";
+const SETTING_SERVICE_MODE_PORT: &str = "service_mode.port";
+const SETTING_SERVICE_MODE_BIND: &str = "service_mode.bind_mode";
 
 static BOUND_PORT: AtomicU16 = AtomicU16::new(0);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TailscaleStatus {
+    pub installed: bool,
+    pub running: bool,
+    pub dns_name: Option<String>,
+    pub tailnet_ip: Option<String>,
+    pub https_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServiceModeInfo {
+    pub enabled: bool,
+    pub running: bool,
+    pub bind_mode: String,
+    pub bind_host: String,
+    pub port: u16,
+    pub local_endpoint: String,
+    pub api_key: String,
+    pub tailscale: TailscaleStatus,
+    pub tailscale_serve_cmd: String,
+    pub active_provider: String,
+    pub active_model: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LocalApiInfo {
@@ -85,6 +113,164 @@ pub fn set_local_api_enabled(state: &AppState, enabled: bool) {
     let _ = state
         .storage
         .set_setting(SETTING_LOCAL_API_ENABLED, if enabled { "true" } else { "false" });
+}
+
+pub fn is_service_mode_enabled(state: &AppState) -> bool {
+    state
+        .storage
+        .get_setting(SETTING_SERVICE_MODE_ENABLED)
+        .ok()
+        .flatten()
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false)
+}
+
+pub fn service_mode_port(state: &AppState) -> u16 {
+    state
+        .storage
+        .get_setting(SETTING_SERVICE_MODE_PORT)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|&p| p > 0)
+        .unwrap_or(DEFAULT_TRANSLATE_PORT)
+}
+
+pub fn service_mode_bind_mode(state: &AppState) -> String {
+    state
+        .storage
+        .get_setting(SETTING_SERVICE_MODE_BIND)
+        .ok()
+        .flatten()
+        .filter(|v| v == "network" || v == "loopback")
+        .unwrap_or_else(|| "loopback".to_string())
+}
+
+pub fn detect_tailscale_status() -> TailscaleStatus {
+    let mut cmd = std::process::Command::new("tailscale");
+    cmd.args(["status", "--json"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let Ok(out) = cmd.output() else {
+        return TailscaleStatus {
+            installed: false,
+            running: false,
+            dns_name: None,
+            tailnet_ip: None,
+            https_url: None,
+        };
+    };
+    if !out.status.success() {
+        return TailscaleStatus {
+            installed: true,
+            running: false,
+            dns_name: None,
+            tailnet_ip: None,
+            https_url: None,
+        };
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return TailscaleStatus {
+            installed: true,
+            running: false,
+            dns_name: None,
+            tailnet_ip: None,
+            https_url: None,
+        };
+    };
+    let backend_state = val
+        .get("BackendState")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let running = backend_state == "Running";
+    let dns_name = val
+        .pointer("/Self/DNSName")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim_end_matches('.').to_string())
+        .filter(|s| !s.is_empty());
+    let tailnet_ip = val
+        .pointer("/Self/TailscaleIPs/0")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty());
+    let https_url = dns_name.as_ref().map(|d| format!("https://{d}"));
+
+    TailscaleStatus {
+        installed: true,
+        running,
+        dns_name,
+        tailnet_ip,
+        https_url,
+    }
+}
+
+pub fn get_service_mode_info(state: &AppState) -> ServiceModeInfo {
+    let bound = BOUND_PORT.load(Ordering::Relaxed);
+    let running = bound != 0;
+    let port = if running {
+        bound
+    } else {
+        service_mode_port(state)
+    };
+    let bind_mode = service_mode_bind_mode(state);
+    let bind_host = if bind_mode == "network" {
+        "0.0.0.0".to_string()
+    } else {
+        "127.0.0.1".to_string()
+    };
+    let enabled = is_service_mode_enabled(state);
+    let api_key = ensure_local_api_key(state);
+    let tailscale = detect_tailscale_status();
+    let active_provider = state
+        .storage
+        .get_setting("general.default_provider")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "litert".to_string());
+    let active_model = state
+        .storage
+        .get_setting("general.default_model")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| crate::DEFAULT_MODEL_ID.to_string());
+
+    ServiceModeInfo {
+        enabled,
+        running,
+        bind_mode,
+        bind_host,
+        port,
+        local_endpoint: format!("http://127.0.0.1:{port}"),
+        api_key,
+        tailscale,
+        tailscale_serve_cmd: format!("tailscale serve --bg http://127.0.0.1:{port}"),
+        active_provider,
+        active_model,
+    }
+}
+
+pub fn set_service_mode_config(
+    state: &AppState,
+    enabled: bool,
+    port: Option<u16>,
+    bind_mode: Option<String>,
+) -> ServiceModeInfo {
+    let _ = state.storage.set_setting(
+        SETTING_SERVICE_MODE_ENABLED,
+        if enabled { "true" } else { "false" },
+    );
+    if let Some(p) = port.filter(|&p| p > 0) {
+        let _ = state
+            .storage
+            .set_setting(SETTING_SERVICE_MODE_PORT, &p.to_string());
+    }
+    if let Some(bm) = bind_mode.filter(|b| b == "loopback" || b == "network") {
+        let _ = state.storage.set_setting(SETTING_SERVICE_MODE_BIND, &bm);
+    }
+    get_service_mode_info(state)
 }
 
 fn generate_local_api_key() -> String {
@@ -308,7 +494,20 @@ pub fn install_browser_bridge(
 /// `~/.can/runtime/can-translate.json`.
 pub fn spawn_loopback_server(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let listener = match bind_loopback_listener().await {
+        let (preferred_port, bind_host) = app
+            .try_state::<AppState>()
+            .map(|st| {
+                let p = service_mode_port(&st);
+                let host = if service_mode_bind_mode(&st) == "network" {
+                    "0.0.0.0"
+                } else {
+                    "127.0.0.1"
+                };
+                (p, host)
+            })
+            .unwrap_or((DEFAULT_TRANSLATE_PORT, "127.0.0.1"));
+
+        let listener = match bind_service_listener(bind_host, preferred_port).await {
             Some(l) => l,
             None => return,
         };
@@ -337,6 +536,7 @@ pub fn spawn_loopback_server(app: tauri::AppHandle) {
                 "translate_stream".to_string(),
                 "detect".to_string(),
                 "openai_compat".to_string(),
+                "capabilities".to_string(),
             ],
             started_at_ms: now_ms(),
         };
@@ -355,13 +555,16 @@ pub fn spawn_loopback_server(app: tauri::AppHandle) {
     });
 }
 
-async fn bind_loopback_listener() -> Option<TcpListener> {
+async fn bind_service_listener(bind_host: &str, preferred_port: u16) -> Option<TcpListener> {
+    if let Ok(listener) = TcpListener::bind((bind_host, preferred_port)).await {
+        return Some(listener);
+    }
     for port in DEFAULT_TRANSLATE_PORT..DEFAULT_TRANSLATE_PORT + 20 {
-        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+        if let Ok(listener) = TcpListener::bind((bind_host, port)).await {
             return Some(listener);
         }
     }
-    TcpListener::bind(("127.0.0.1", 0)).await.ok()
+    TcpListener::bind((bind_host, 0)).await.ok()
 }
 
 struct ParsedHttpRequest {
@@ -477,7 +680,7 @@ fn check_auth(
         return true;
     }
     if let Some(st) = app.try_state::<AppState>() {
-        if is_local_api_enabled(&st) {
+        if is_local_api_enabled(&st) || is_service_mode_enabled(&st) {
             let local_key = ensure_local_api_key(&st);
             if provided == local_key {
                 return true;
@@ -617,7 +820,7 @@ async fn handle_connection(
         return stream.flush().await;
     }
 
-    if req.method == "GET" && req.path == "/v1/health" {
+    if req.method == "GET" && (req.path == "/v1/health" || req.path == "/health") {
         let (provider, model, ready) = app
             .try_state::<AppState>()
             .map(|st| {
@@ -657,7 +860,58 @@ async fn handle_connection(
                     "translate_stream".to_string(),
                     "detect".to_string(),
                     "openai_compat".to_string(),
+                    "capabilities".to_string(),
                 ],
+            },
+        );
+        return write_json_response(&mut stream, 200, "OK", &env).await;
+    }
+
+    if req.method == "GET" && req.path == "/v1/capabilities" {
+        let (provider, model, service_mode) = app
+            .try_state::<AppState>()
+            .map(|st| {
+                let p = st
+                    .storage
+                    .get_setting("general.default_provider")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "litert".to_string());
+                let m = st
+                    .storage
+                    .get_setting("general.default_model")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| crate::DEFAULT_MODEL_ID.to_string());
+                let sm = is_service_mode_enabled(&st);
+                (p, m, sm)
+            })
+            .unwrap_or_else(|| ("litert".to_string(), crate::DEFAULT_MODEL_ID.to_string(), false));
+
+        let env = CanEnvelope::ok(
+            "capabilities",
+            CapabilitiesApiResponse {
+                id: APP_ID_TRANSLATE.to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                protocol: PROTOCOL_VERSION,
+                service_mode,
+                provider,
+                model,
+                capabilities: vec![
+                    "translate".to_string(),
+                    "translate_stream".to_string(),
+                    "detect".to_string(),
+                    "openai_compat".to_string(),
+                ],
+                modes: vec![
+                    "faithful".to_string(),
+                    "natural".to_string(),
+                    "academic".to_string(),
+                    "technical".to_string(),
+                    "literal".to_string(),
+                ],
+                streaming: true,
+                openai_compatible: true,
             },
         );
         return write_json_response(&mut stream, 200, "OK", &env).await;
@@ -677,22 +931,41 @@ async fn handle_connection(
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/v1/models") => {
             let created = (now_ms() / 1000) as u64;
+            let mut models = vec![serde_json::json!({
+                "id": "can-translate-local",
+                "object": "model",
+                "created": created,
+                "owned_by": "can-translate"
+            })];
+            if let Some(st) = app.try_state::<AppState>() {
+                if let Ok(litert_models) = st.litert.list_models().await {
+                    for m in litert_models {
+                        if m.installed {
+                            models.push(serde_json::json!({
+                                "id": m.id,
+                                "object": "model",
+                                "created": created,
+                                "owned_by": "litert"
+                            }));
+                        }
+                    }
+                }
+                if let Some(ollama) = st.current_registry().get("ollama") {
+                    if let Ok(ollama_models) = ollama.list_models().await {
+                        for m in ollama_models {
+                            models.push(serde_json::json!({
+                                "id": m.id,
+                                "object": "model",
+                                "created": created,
+                                "owned_by": "ollama"
+                            }));
+                        }
+                    }
+                }
+            }
             let payload = serde_json::json!({
                 "object": "list",
-                "data": [
-                    {
-                        "id": "can-translate-local",
-                        "object": "model",
-                        "created": created,
-                        "owned_by": "can-translate"
-                    },
-                    {
-                        "id": "gemma-4-e2b",
-                        "object": "model",
-                        "created": created,
-                        "owned_by": "can-translate"
-                    }
-                ]
+                "data": models
             });
             write_json_response(&mut stream, 200, "OK", &payload).await
         }
@@ -927,6 +1200,20 @@ async fn handle_connection(
             };
             let service = st.build_service();
             let target_lang_code = body.target_language.clone();
+            let resolved_model_id = body
+                .model_id
+                .filter(|m| !m.trim().is_empty() && m != "can-translate-local");
+            let resolved_provider_id = body.provider_id.or_else(|| {
+                resolved_model_id.as_deref().and_then(|m| {
+                    if m.ends_with(".litertlm") {
+                        Some("litert".to_string())
+                    } else if m.contains(':') {
+                        Some("ollama".to_string())
+                    } else {
+                        None
+                    }
+                })
+            });
             let tr_req = TranslationRequest {
                 id: Uuid::new_v4().to_string(),
                 source_text: body.text,
@@ -935,8 +1222,8 @@ async fn handle_connection(
                 mode: TranslationMode::from_name(&body.mode).unwrap_or(TranslationMode::Natural),
                 context: body.context,
                 structured_context: Default::default(),
-                provider_id: body.provider_id,
-                model_id: body.model_id,
+                provider_id: resolved_provider_id,
+                model_id: resolved_model_id,
                 stream: false,
             };
             match service.translate(tr_req).await {
@@ -981,6 +1268,20 @@ async fn handle_connection(
             };
             let service = st.build_service();
             let target_lang_code = body.target_language.clone();
+            let resolved_model_id = body
+                .model_id
+                .filter(|m| !m.trim().is_empty() && m != "can-translate-local");
+            let resolved_provider_id = body.provider_id.or_else(|| {
+                resolved_model_id.as_deref().and_then(|m| {
+                    if m.ends_with(".litertlm") {
+                        Some("litert".to_string())
+                    } else if m.contains(':') {
+                        Some("ollama".to_string())
+                    } else {
+                        None
+                    }
+                })
+            });
             let tr_req = TranslationRequest {
                 id: Uuid::new_v4().to_string(),
                 source_text: body.text,
@@ -989,8 +1290,8 @@ async fn handle_connection(
                 mode: TranslationMode::from_name(&body.mode).unwrap_or(TranslationMode::Natural),
                 context: body.context,
                 structured_context: Default::default(),
-                provider_id: body.provider_id,
-                model_id: body.model_id,
+                provider_id: resolved_provider_id,
+                model_id: resolved_model_id,
                 stream: true,
             };
             let mut tr_stream = match service.translate_stream(tr_req).await {
