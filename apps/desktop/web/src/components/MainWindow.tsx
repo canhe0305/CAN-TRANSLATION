@@ -388,7 +388,7 @@ export function MainWindow() {
           }
         }}
       >
-        {!showWelcome && <span className="cans-wordmark">CAN TRANSLATE</span>}
+        {!showWelcome && <span data-tauri-drag-region className="cans-wordmark">CAN TRANSLATE</span>}
         <div className="cans-header-actions">
           {!showWelcome && (
             <>
