@@ -169,6 +169,16 @@ export interface BrowserBridgeInstallResult {
   extension_id: string;
 }
 
+export interface TailscalePeer {
+  hostname: string;
+  os: string;
+  dns_name?: string | null;
+  tailnet_ip?: string | null;
+  https_url?: string | null;
+  direct_url?: string | null;
+  online: boolean;
+}
+
 export interface TailscaleStatus {
   installed: boolean;
   running: boolean;
@@ -184,6 +194,7 @@ export interface ServiceModeInfo {
   bind_host: string;
   port: number;
   local_endpoint: string;
+  direct_endpoint?: string | null;
   api_key: string;
   tailscale: TailscaleStatus;
   tailscale_serve_cmd: string;

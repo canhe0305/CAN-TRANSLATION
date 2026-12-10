@@ -357,6 +357,10 @@ export function setServiceModeConfig(params: {
   return invoke("set_service_mode_config", params);
 }
 
+export function listTailscalePeers(): Promise<import("./types").TailscalePeer[]> {
+  return invoke("list_tailscale_peers");
+}
+
 export function getRemoteCanConfig(): Promise<import("./types").RemoteCanInfo> {
   return invoke("get_remote_can_config");
 }

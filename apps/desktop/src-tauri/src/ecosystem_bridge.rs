@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tauri::Manager;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -32,6 +33,26 @@ const SETTING_SERVICE_MODE_PORT: &str = "service_mode.port";
 const SETTING_SERVICE_MODE_BIND: &str = "service_mode.bind_mode";
 
 static BOUND_PORT: AtomicU16 = AtomicU16::new(0);
+static SERVER_RELOAD: OnceLock<Arc<Notify>> = OnceLock::new();
+
+fn reload_notify() -> Arc<Notify> {
+    Arc::clone(SERVER_RELOAD.get_or_init(|| Arc::new(Notify::new())))
+}
+
+pub fn reload_service_listener() {
+    reload_notify().notify_waiters();
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TailscalePeer {
+    pub hostname: String,
+    pub os: String,
+    pub dns_name: Option<String>,
+    pub tailnet_ip: Option<String>,
+    pub https_url: Option<String>,
+    pub direct_url: Option<String>,
+    pub online: bool,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TailscaleStatus {
@@ -50,6 +71,7 @@ pub struct ServiceModeInfo {
     pub bind_host: String,
     pub port: u16,
     pub local_endpoint: String,
+    pub direct_endpoint: Option<String>,
     pub api_key: String,
     pub tailscale: TailscaleStatus,
     pub tailscale_serve_cmd: String,
@@ -147,31 +169,37 @@ pub fn service_mode_bind_mode(state: &AppState) -> String {
 }
 
 pub fn detect_tailscale_status() -> TailscaleStatus {
-    let mut cmd = std::process::Command::new("tailscale");
-    cmd.args(["status", "--json"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
+    let mut candidates: Vec<&str> = vec!["tailscale"];
+    #[cfg(target_os = "macos")]
+    candidates.push("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
+
+    let mut output_opt = None;
+    let mut installed = false;
+    for bin in candidates {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(["status", "--json"]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        if let Ok(out) = cmd.output() {
+            installed = true;
+            if out.status.success() {
+                output_opt = Some(out);
+                break;
+            }
+        }
     }
-    let Ok(out) = cmd.output() else {
+    let Some(out) = output_opt else {
         return TailscaleStatus {
-            installed: false,
+            installed,
             running: false,
             dns_name: None,
             tailnet_ip: None,
             https_url: None,
         };
     };
-    if !out.status.success() {
-        return TailscaleStatus {
-            installed: true,
-            running: false,
-            dns_name: None,
-            tailnet_ip: None,
-            https_url: None,
-        };
-    }
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
         return TailscaleStatus {
             installed: true,
@@ -224,6 +252,14 @@ pub fn get_service_mode_info(state: &AppState) -> ServiceModeInfo {
     let enabled = is_service_mode_enabled(state);
     let api_key = ensure_local_api_key(state);
     let tailscale = detect_tailscale_status();
+    let direct_endpoint = if bind_mode == "network" {
+        tailscale
+            .tailnet_ip
+            .as_ref()
+            .map(|ip| format!("http://{ip}:{port}"))
+    } else {
+        None
+    };
     let active_provider = state
         .storage
         .get_setting("general.default_provider")
@@ -244,11 +280,112 @@ pub fn get_service_mode_info(state: &AppState) -> ServiceModeInfo {
         bind_host,
         port,
         local_endpoint: format!("http://127.0.0.1:{port}"),
+        direct_endpoint,
         api_key,
         tailscale,
         tailscale_serve_cmd: format!("tailscale serve --bg http://127.0.0.1:{port}"),
         active_provider,
         active_model,
+    }
+}
+
+pub fn list_tailscale_peers() -> Vec<TailscalePeer> {
+    let mut candidates: Vec<&str> = vec!["tailscale"];
+    #[cfg(target_os = "macos")]
+    candidates.push("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
+
+    let mut out_bytes = None;
+    for bin in candidates {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(["status", "--json"]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                out_bytes = Some(out.stdout);
+                break;
+            }
+        }
+    }
+    let Some(raw) = out_bytes else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(peers_obj) = val.get("Peer").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+
+    let mut peers = Vec::new();
+    for (_key, p) in peers_obj {
+        let online = p.get("Online").and_then(|v| v.as_bool()).unwrap_or(false);
+        let hostname = p
+            .get("HostName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if hostname.is_empty() {
+            continue;
+        }
+        let os = p
+            .get("OS")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let dns_name = p
+            .get("DNSName")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim_end_matches('.').to_string())
+            .filter(|s| !s.is_empty());
+        let tailnet_ip = p
+            .pointer("/TailscaleIPs/0")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .filter(|s| !s.is_empty());
+        let https_url = dns_name.as_ref().map(|d| format!("https://{d}"));
+        let direct_url = tailnet_ip
+            .as_ref()
+            .map(|ip| format!("http://{ip}:{DEFAULT_TRANSLATE_PORT}"));
+
+        peers.push(TailscalePeer {
+            hostname,
+            os,
+            dns_name,
+            tailnet_ip,
+            https_url,
+            direct_url,
+            online,
+        });
+    }
+    peers.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.hostname.cmp(&b.hostname)));
+    peers
+}
+
+pub fn apply_tailscale_serve(enabled: bool, port: u16) {
+    let mut candidates: Vec<&str> = vec!["tailscale"];
+    #[cfg(target_os = "macos")]
+    candidates.push("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
+
+    let target = format!("http://127.0.0.1:{port}");
+    for bin in candidates {
+        let mut cmd = std::process::Command::new(bin);
+        if enabled {
+            cmd.args(["serve", "--bg", &target]);
+        } else {
+            cmd.args(["serve", "reset"]);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        if cmd.output().is_ok() {
+            break;
+        }
     }
 }
 
@@ -270,7 +407,15 @@ pub fn set_service_mode_config(
     if let Some(bm) = bind_mode.filter(|b| b == "loopback" || b == "network") {
         let _ = state.storage.set_setting(SETTING_SERVICE_MODE_BIND, &bm);
     }
-    get_service_mode_info(state)
+    reload_service_listener();
+    let info = get_service_mode_info(state);
+    if info.bind_mode == "loopback" {
+        let p = info.port;
+        std::thread::spawn(move || {
+            apply_tailscale_serve(enabled, p);
+        });
+    }
+    info
 }
 
 fn generate_local_api_key() -> String {
@@ -494,63 +639,74 @@ pub fn install_browser_bridge(
 /// `~/.can/runtime/can-translate.json`.
 pub fn spawn_loopback_server(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let (preferred_port, bind_host) = app
-            .try_state::<AppState>()
-            .map(|st| {
-                let p = service_mode_port(&st);
-                let host = if service_mode_bind_mode(&st) == "network" {
-                    "0.0.0.0"
-                } else {
-                    "127.0.0.1"
-                };
-                (p, host)
-            })
-            .unwrap_or((DEFAULT_TRANSLATE_PORT, "127.0.0.1"));
-
-        let listener = match bind_service_listener(bind_host, preferred_port).await {
-            Some(l) => l,
-            None => return,
-        };
-        let port = match listener.local_addr() {
-            Ok(addr) => addr.port(),
-            Err(_) => return,
-        };
-        BOUND_PORT.store(port, Ordering::Relaxed);
         let token = Arc::new(format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()));
-
-        // Ensure persistent local API key exists on boot
         if let Some(st) = app.try_state::<AppState>() {
             let _ = ensure_local_api_key(&st);
         }
 
-        let lease = RuntimeLease {
-            protocol: PROTOCOL_VERSION,
-            id: APP_ID_TRANSLATE.to_string(),
-            pid: std::process::id(),
-            host: "127.0.0.1".to_string(),
-            port,
-            token: (*token).clone(),
-            ready: true,
-            capabilities: vec![
-                "translate".to_string(),
-                "translate_stream".to_string(),
-                "detect".to_string(),
-                "openai_compat".to_string(),
-                "capabilities".to_string(),
-            ],
-            started_at_ms: now_ms(),
-        };
-        let _ = write_runtime_lease(&lease);
-
+        let notify = reload_notify();
         loop {
-            let Ok((stream, _peer)) = listener.accept().await else {
-                continue;
+            let (preferred_port, bind_host) = app
+                .try_state::<AppState>()
+                .map(|st| {
+                    let p = service_mode_port(&st);
+                    let host = if service_mode_bind_mode(&st) == "network" {
+                        "0.0.0.0"
+                    } else {
+                        "127.0.0.1"
+                    };
+                    (p, host)
+                })
+                .unwrap_or((DEFAULT_TRANSLATE_PORT, "127.0.0.1"));
+
+            let listener = match bind_service_listener(bind_host, preferred_port).await {
+                Some(l) => l,
+                None => return,
             };
-            let app_clone = app.clone();
-            let tok_clone = Arc::clone(&token);
-            tauri::async_runtime::spawn(async move {
-                let _ = handle_connection(stream, app_clone, tok_clone).await;
-            });
+            let port = match listener.local_addr() {
+                Ok(addr) => addr.port(),
+                Err(_) => return,
+            };
+            BOUND_PORT.store(port, Ordering::Relaxed);
+
+            let lease = RuntimeLease {
+                protocol: PROTOCOL_VERSION,
+                id: APP_ID_TRANSLATE.to_string(),
+                pid: std::process::id(),
+                host: "127.0.0.1".to_string(),
+                port,
+                token: (*token).clone(),
+                ready: true,
+                capabilities: vec![
+                    "translate".to_string(),
+                    "translate_stream".to_string(),
+                    "detect".to_string(),
+                    "openai_compat".to_string(),
+                    "capabilities".to_string(),
+                ],
+                started_at_ms: now_ms(),
+            };
+            let _ = write_runtime_lease(&lease);
+
+            loop {
+                tokio::select! {
+                    _ = notify.notified() => {
+                        break;
+                    }
+                    accepted = listener.accept() => {
+                        let Ok((stream, _peer)) = accepted else {
+                            continue;
+                        };
+                        let app_clone = app.clone();
+                        let tok_clone = Arc::clone(&token);
+                        tauri::async_runtime::spawn(async move {
+                            let _ = handle_connection(stream, app_clone, tok_clone).await;
+                        });
+                    }
+                }
+            }
+            drop(listener);
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         }
     });
 }
@@ -661,8 +817,9 @@ async fn write_json_response<T: serde::Serialize>(
 
 fn extract_request_token(headers: &HashMap<String, String>) -> Option<&str> {
     if let Some(val) = headers.get("authorization") {
-        if let Some(tok) = val.strip_prefix("Bearer ").or_else(|| val.strip_prefix("bearer ")) {
-            return Some(tok.trim());
+        let trimmed = val.trim();
+        if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+            return Some(trimmed[7..].trim());
         }
     }
     headers.get("x-api-key").map(|s| s.trim())

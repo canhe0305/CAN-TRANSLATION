@@ -19,6 +19,7 @@ import {
   listHistory,
   listModels,
   listRecommendedModels,
+  listTailscalePeers,
   regenerateLocalApiKey,
   saveGeneralSettings,
   saveRemoteCanConfig,
@@ -41,6 +42,7 @@ import type {
   RecommendedModel,
   RemoteCanInfo,
   ServiceModeInfo,
+  TailscalePeer,
   UiLanguage,
 } from "../types";
 
@@ -124,6 +126,7 @@ export function SettingsModal({
   const [remoteModels, setRemoteModels] = useState<ModelInfo[]>([]);
   const [remoteTesting, setRemoteTesting] = useState(false);
   const [remoteFeedback, setRemoteFeedback] = useState("");
+  const [tailscalePeers, setTailscalePeers] = useState<TailscalePeer[]>([]);
 
   const s = getMessages(uiLang).settings;
   const modes = getTranslationModes(uiLang);
@@ -194,6 +197,7 @@ export function SettingsModal({
     void reloadCloudProfiles();
     void getLocalApiInfo().then(setLocalApi).catch(() => {});
     void getServiceModeInfo().then(setServiceMode).catch(() => {});
+    void listTailscalePeers().then(setTailscalePeers).catch(() => {});
     void getRemoteCanConfig()
       .then((rc) => {
         setRemoteCan(rc);
@@ -695,6 +699,32 @@ export function SettingsModal({
                           ? "Use another computer running CAN Translate Service Mode without downloading local models on this device."
                           : "直接调用另一台已开启 Service Mode 的 CAN Translate 设备（如 Windows 工作站），本机无需下载本地模型。"}
                       </div>
+                      {tailscalePeers.some((p) => p.online) && (
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                          <span style={{ fontSize: 11, color: "var(--p-cans-muted)" }}>
+                            {uiLang === "en" ? "Tailscale peers:" : "在线 Tailscale 设备："}
+                          </span>
+                          {tailscalePeers
+                            .filter((p) => p.online)
+                            .map((peer) => (
+                              <button
+                                key={peer.hostname}
+                                type="button"
+                                className="cans-pill"
+                                style={{ cursor: "pointer", fontSize: 11 }}
+                                onClick={() => {
+                                  const target = peer.https_url || peer.direct_url || "";
+                                  if (target) setRemoteUrl(target);
+                                }}
+                                title={peer.https_url || peer.direct_url || ""}
+                              >
+                                <span className="cans-dot" />
+                                {peer.hostname}
+                                {peer.os ? ` (${peer.os})` : ""}
+                              </button>
+                            ))}
+                        </div>
+                      )}
                       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                         <label style={{ fontSize: 12 }}>
                           {uiLang === "en" ? "Remote Endpoint" : "远程地址 (Tailscale HTTPS / IP)"}
@@ -1271,19 +1301,63 @@ export function SettingsModal({
                     }}
                   >
                     <span style={{ color: "var(--p-cans-muted)" }}>
-                      {uiLang === "en" ? "Local Endpoint" : "本机服务地址"}
+                      {uiLang === "en" ? "Access Mode" : "暴露方式"}
                     </span>
-                    <code>{serviceMode?.local_endpoint || "http://127.0.0.1:17890"}</code>
+                    <select
+                      className="cans-input"
+                      style={{ fontSize: 12 }}
+                      value={serviceMode?.bind_mode || "loopback"}
+                      onChange={async (e) => {
+                        const updated = await setServiceModeConfig({
+                          enabled: serviceMode?.enabled ?? true,
+                          port: serviceMode?.port,
+                          bindMode: e.target.value,
+                        });
+                        setServiceMode(updated);
+                      }}
+                    >
+                      <option value="loopback">
+                        {uiLang === "en"
+                          ? "Tailscale Serve (127.0.0.1 + HTTPS)"
+                          : "Tailscale Serve（127.0.0.1 + 自动 HTTPS）"}
+                      </option>
+                      <option value="network">
+                        {uiLang === "en"
+                          ? "Direct Tailnet / LAN IP (0.0.0.0)"
+                          : "Tailnet / 局域网 IP 直连（0.0.0.0）"}
+                      </option>
+                    </select>
                     <span className="cans-pill" style={{ fontSize: 11 }}>
                       <span className="cans-dot" />
                       {serviceMode?.running
-                        ? uiLang === "en"
-                          ? "Listening"
-                          : "运行中"
+                        ? `${serviceMode.bind_host}:${serviceMode.port}`
                         : uiLang === "en"
                           ? "Stopped"
                           : "未启动"}
                     </span>
+
+                    {serviceMode?.direct_endpoint && (
+                      <>
+                        <span style={{ color: "var(--p-cans-muted)" }}>
+                          {uiLang === "en" ? "Direct URL" : "直连地址"}
+                        </span>
+                        <code>{serviceMode.direct_endpoint}</code>
+                        <button
+                          className="cans-btn cans-btn-soft"
+                          style={{ fontSize: 11, padding: "4px 8px" }}
+                          onClick={async () => {
+                            if (!serviceMode.direct_endpoint) return;
+                            await navigator.clipboard.writeText(serviceMode.direct_endpoint);
+                            setCopiedSnippet("direct-url");
+                            setTimeout(() => setCopiedSnippet(null), 1500);
+                          }}
+                        >
+                          {copiedSnippet === "direct-url"
+                            ? uiLang === "en" ? "Copied" : "已复制"
+                            : uiLang === "en" ? "Copy" : "复制"}
+                        </button>
+                      </>
+                    )}
 
                     <span style={{ color: "var(--p-cans-muted)" }}>Tailscale</span>
                     <span>
@@ -1330,6 +1404,40 @@ export function SettingsModal({
                           ? "Copy"
                           : "复制"}
                     </button>
+
+                    <span style={{ color: "var(--p-cans-muted)" }}>API Key</span>
+                    <code style={{ wordBreak: "break-all" }}>
+                      {serviceMode?.api_key || localApi?.api_key || "can-local-..."}
+                    </code>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        className="cans-btn cans-btn-soft"
+                        style={{ fontSize: 11, padding: "4px 8px" }}
+                        onClick={async () => {
+                          const key = serviceMode?.api_key || localApi?.api_key;
+                          if (!key) return;
+                          await navigator.clipboard.writeText(key);
+                          setCopiedSnippet("svc-api-key");
+                          setTimeout(() => setCopiedSnippet(null), 1500);
+                        }}
+                      >
+                        {copiedSnippet === "svc-api-key"
+                          ? uiLang === "en" ? "Copied" : "已复制"
+                          : uiLang === "en" ? "Copy" : "复制"}
+                      </button>
+                      <button
+                        className="cans-btn cans-btn-soft"
+                        style={{ fontSize: 11, padding: "4px 8px" }}
+                        onClick={async () => {
+                          const updated = await regenerateLocalApiKey();
+                          setLocalApi(updated);
+                          const svc = await getServiceModeInfo();
+                          setServiceMode(svc);
+                        }}
+                      >
+                        {uiLang === "en" ? "Reset" : "重置"}
+                      </button>
+                    </div>
                   </div>
                 </div>
 

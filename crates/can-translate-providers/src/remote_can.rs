@@ -78,11 +78,19 @@ impl RemoteCanProvider {
 
 fn normalize_base_url(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
-    trimmed
+    let without_v1 = trimmed
         .strip_suffix("/v1")
         .unwrap_or(trimmed)
-        .trim_end_matches('/')
-        .to_string()
+        .trim_end_matches('/');
+    // Tailscale Serve (*.ts.net without explicit port) serves HTTPS and redirects HTTP -> HTTPS,
+    // which causes HTTP clients to strip the Authorization header on redirect.
+    if let Some(rest) = without_v1.strip_prefix("http://") {
+        let host = rest.split('/').next().unwrap_or("");
+        if host.ends_with(".ts.net") && !host.contains(':') {
+            return format!("https://{rest}");
+        }
+    }
+    without_v1.to_string()
 }
 
 fn language_to_code(lang: &Language) -> String {

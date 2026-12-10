@@ -2204,6 +2204,11 @@ fn set_service_mode_config(
 }
 
 #[tauri::command]
+fn list_tailscale_peers() -> Vec<ecosystem_bridge::TailscalePeer> {
+    ecosystem_bridge::list_tailscale_peers()
+}
+
+#[tauri::command]
 fn get_remote_can_config(state: tauri::State<'_, AppState>) -> RemoteCanInfo {
     let base_url = state
         .storage
@@ -2273,7 +2278,8 @@ async fn test_remote_can_connection(
             .flatten()
             .unwrap_or_default(),
     };
-    let provider = RemoteCanProvider::new(RemoteCanConfig::new(cleaned_url, key))
+    let has_key = !key.trim().is_empty();
+    let provider = RemoteCanProvider::new(RemoteCanConfig::new(cleaned_url.clone(), key))
         .map_err(|e| e.to_string())?;
     let started = std::time::Instant::now();
     let status = provider.check_connection().await.map_err(|e| e.to_string())?;
@@ -2282,9 +2288,10 @@ async fn test_remote_can_connection(
         return Ok(RemoteCanTestResult {
             reachable: false,
             latency_ms,
-            detail: status
-                .detail
-                .unwrap_or_else(|| "远程设备未就绪或不可达".to_string()),
+            detail: format!(
+                "无法连接 {cleaned_url}：{}（请确认目标设备已开启 Service Mode 且已运行 tailscale serve 或开放 17890 端口）",
+                status.detail.unwrap_or_else(|| "服务不可达".to_string())
+            ),
             models: Vec::new(),
         });
     }
@@ -2297,12 +2304,19 @@ async fn test_remote_can_connection(
                 .unwrap_or_else(|| "已连接远程 CAN Translate 服务".to_string()),
             models,
         }),
-        Err(e) => Ok(RemoteCanTestResult {
-            reachable: false,
-            latency_ms,
-            detail: format!("健康检查通过，但模型列表鉴权失败：{e}"),
-            models: Vec::new(),
-        }),
+        Err(e) => {
+            let hint = if !has_key {
+                "当前未填写 API Key，请填入远程主机「Service Mode」里显示的 can-local-... 密钥"
+            } else {
+                "远程主机拒绝了此 API Key，请确认填入的是目标主机（如 Windows）上的密钥而非本机密钥"
+            };
+            Ok(RemoteCanTestResult {
+                reachable: false,
+                latency_ms,
+                detail: format!("健康检查通过 ({})，但模型列表鉴权失败：{hint} ({e})", status.endpoint),
+                models: Vec::new(),
+            })
+        }
     }
 }
 
@@ -2674,6 +2688,7 @@ pub fn run() {
             regenerate_local_api_key,
             get_service_mode_info,
             set_service_mode_config,
+            list_tailscale_peers,
             get_remote_can_config,
             test_remote_can_connection,
             save_remote_can_config,
