@@ -306,8 +306,8 @@ pub fn canonical_capability(name: &str) -> &str {
         "translate_stream" => "translate.text_stream",
         "detect" | "language-detect" => "translate.detect_language",
         "openai_compat" => "translate.chat_completions",
-        "screenshot-ocr-translate" => "translate.screenshot",
-        "live-audio-simultaneous-interpret" => "translate.live_audio",
+        "screenshot-ocr-translate" | "screenshot_ocr" => "translate.screenshot",
+        "live-audio-simultaneous-interpret" | "live_interpret" => "translate.live_audio",
         other => other,
     }
 }
@@ -709,6 +709,29 @@ mod tests {
         assert!(ErrorCode::ServiceOffline.default_retryable());
     }
 
+    /// can-protocol 被 CAN HUB 和各产品共用，只允许依赖 serde / serde_json，
+    /// 避免把数据库、网络栈等带进所有引用它的项目（各项目 rusqlite 版本不同会冲突）。
+    #[test]
+    fn stays_dependency_light() {
+        let manifest = include_str!("../Cargo.toml");
+        let deps: Vec<&str> = manifest
+            .split("[dependencies]")
+            .nth(1)
+            .unwrap_or("")
+            .lines()
+            .take_while(|l| !l.trim_start().starts_with('['))
+            .filter_map(|l| l.split('=').next())
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && !n.starts_with('#'))
+            .collect();
+        for dep in &deps {
+            assert!(
+                matches!(*dep, "serde" | "serde_json"),
+                "can-protocol must stay dependency-light, found `{dep}`"
+            );
+        }
+    }
+
     #[test]
     fn cors_allowlist() {
         assert!(is_allowed_cors_origin("tauri://localhost"));
@@ -744,6 +767,8 @@ mod tests {
         assert_eq!(canonical_capability("text-translate"), "translate.text");
         assert_eq!(canonical_capability("translate.text"), "translate.text");
         assert_eq!(canonical_capability("detect"), "translate.detect_language");
+        assert_eq!(canonical_capability("screenshot_ocr"), "translate.screenshot");
+        assert_eq!(canonical_capability("live_interpret"), "translate.live_audio");
         assert_eq!(canonical_capability("pdf.ocr"), "pdf.ocr");
     }
 
