@@ -34,7 +34,7 @@ cantranslate --json --models-dir <dir> detect
 # Direct text translation
 cantranslate --json --models-dir <dir> translate --to zh-CN --mode technical "Zero-copy IPC pipeline"
 
-# Pipe from CAN PDF (or CAN Word) via stdin
+# Pipe from CAN PDF via stdin (CAN Word has no `canword text` yet — planned)
 canpdf text paper.pdf --pages 1-2 | cantranslate --models-dir <dir> translate --to zh-CN --mode academic
 ```
 Supported `--mode` values: `faithful` (default), `natural`, `academic`, `technical`, `literal`.
@@ -52,6 +52,7 @@ CAN-TRANSLATION/
 ├── WHITEPAPER.md                      # Product design & engineering philosophy
 ├── config/recommended-models.json     # Curated local .litertlm / Ollama model catalog
 ├── crates/
+│   ├── can-protocol/                  # CAN SERIES shared contract (manifest/lease/envelope/errors/CORS+Host guards). Also used by CAN HUB — see §4.1
 │   ├── can-translate-core/            # Pure Rust domain types, Language detection, Prompt/Protection, TranslationService (zero UI deps)
 │   ├── can-translate-providers/       # Provider adapters: LiteRT-LM C ABI (GPU/CPU + audio), Ollama, OpenAI-compatible (DeepSeek/GLM/OpenAI/OpenRouter), Anthropic
 │   ├── can-translate-storage/         # Local SQLite (settings & history) + OS Credential Store (keyring v3)
@@ -90,6 +91,28 @@ CAN-TRANSLATION/
 4. **Strict Verify-Before-Save for Cloud APIs**: Never persist or activate a cloud API profile until an ephemeral `/chat/completions` (or Anthropic) probe succeeds.
 5. **Icon Rebuild Trigger**: `apps/desktop/src-tauri/build.rs` emits `cargo:rerun-if-changed=icons/...` so icon updates always recompile `resource.lib`.
 6. **Clean Git Hygiene**: Never commit local model binaries, `dist/`, `target/`, `runtime/`, or internal scratch/test logs.
+
+### 4.1 `can-protocol` is shared with CAN HUB
+
+`crates/can-protocol` is the **single source of truth** for `AppManifest`, `RuntimeLease`, `DataPolicy`, `CanError` / `ErrorCode`, `CanEnvelope` and `canonical_capability()`. The sibling repo `../CAN-HUB` depends on it by relative path (`CAN-HUB/crates/can-contracts` re-exports these types).
+
+- Dependencies stay `serde` / `serde_json` only (enforced by test `stays_dependency_light`).
+- New fields must be optional (`#[serde(default)]`, and `skip_serializing_if` so older readers see unchanged files).
+- After changing it, also run `cargo test --offline --workspace` in `../CAN-HUB` if that repo is present.
+- Capability names follow `CAN-HUB/docs/series/CAPABILITIES.md`; legacy names (`translate`, `detect`, `screenshot_ocr`, …) are mapped by `canonical_capability()`.
+- Do not run `cargo fmt --all` from CAN-HUB; it reformats this whole workspace through the path dependency.
+
+### 4.2 Local HTTP service security model (`serve.rs` and `ecosystem_bridge.rs`)
+
+Both HTTP servers (CLI `cantranslate serve` and the desktop loopback bridge) must keep these rules. Shared helpers live in `can-protocol`.
+
+1. **CORS allowlist, never `*`**: `cors_response_headers(origin)` only answers Tauri WebViews (`tauri://localhost`, `http(s)://tauri.localhost`), the official extension (`chrome-extension://hodhmahfbnkcfhiiacbdkpbhoodpjicd`) and loopback pages. Other origins get no CORS headers.
+2. **Host header guard (DNS rebinding)**: `is_allowed_host_header()` accepts IP literals, `localhost`, `*.ts.net` and single-label MagicDNS names; anything else gets `403`.
+3. **Health without token is minimal**: unauthenticated `/v1/health` returns `HealthApiResponse::minimal()` (only `id`, `protocol`, `ready`). Version/provider/model/capabilities need a token. `/v1/capabilities` requires a token. Clients that have a token (native host uses the lease token, the extension uses its configured key) should send it.
+4. **Local API key lives in the OS keychain** (service `app.can.translate`, account `local-api-key`), cached in memory. Older SQLite values (`local_api.key`) are migrated on first read and cleared; SQLite is only a fallback if the keychain is unavailable.
+5. **No `0.0.0.0`**: CLI `serve` refuses wildcard binds (`is_wildcard_bind`). Desktop `network` mode listens on `127.0.0.1` **plus** this machine's Tailscale IP (same port); loopback is always served so the extension, native host and CAN HUB keep working.
+
+Known debt: the two servers are still separate hand-written HTTP implementations; merging them is on the CAN-HUB roadmap.
 
 ---
 

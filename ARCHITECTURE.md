@@ -24,6 +24,7 @@ CAN Translate 采用严格分层的 Rust Workspace 架构，确保**翻译核心
 
 | 层级 | Crate / 目录 | 职责 | 禁止依赖 |
 |---|---|---|---|
+| **CAN 系列契约** | `crates/can-protocol` | `AppManifest` / `RuntimeLease` / `CanEnvelope` / `CanError`、能力别名、本机 HTTP 的 CORS 白名单与 Host 检查。也被 `../CAN-HUB` 以相对路径依赖，是这些类型的唯一定义 | 只允许依赖 `serde` / `serde_json`（测试 `stays_dependency_light`）；新字段必须可选 |
 | **Translation Core** | `crates/can-translate-core` | 请求/响应/流式事件模型、语言类型与识别、翻译模式与 Prompt 策略、文本保护、错误映射、服务接口与取消控制 | 严禁依赖 `tauri`、具体 HTTP Provider 实现、UI 状态 |
 | **Provider Layer** | `crates/can-translate-providers` | `TranslationProvider` Trait、`ProviderRegistry`、Ollama / OpenAI / Anthropic 独立实现 | 严禁反向依赖 UI 或覆盖 Core 公共请求结构 |
 | **Storage Layer (M3)** | `crates/can-translate-storage` | SQLite 本地持久化 + OS 凭据管理封装 | 严禁将 API Key 存入 SQLite 或明文 JSON |
@@ -39,9 +40,17 @@ CAN Translate 采用严格分层的 Rust Workspace 架构，确保**翻译核心
 4. **平台能力隔离模式**：沿用 `CAN PDF` 的 `src/system_ocr/{mod.rs, windows.rs, macos.rs}` 组织方式实现跨平台模块。
 5. **CANS 视觉 Tokens（M4 交付）**：沿用 `#ededeb` 画布、`#fdfdfc` 纸面、`#252724` 墨色、`#767b76` 次要灰、`#3f4843` 深绿强调、`#e5e8e4` 浅选中、`#dedfda` 边框及 Segoe UI Variable / Microsoft YaHei UI / PingFang SC 字族。
 
+## 3.1 与 CAN HUB / CAN 系列的接口（2026-12-12）
+
+- 本机注册：桌面端启动时写 `~/.can/apps/can-translate.json`，本机服务运行时写 `~/.can/runtime/can-translate.json`（含端口与令牌）。CAN HUB 读取这两处发现本应用。
+- 本机 HTTP 服务（CLI `serve.rs`、桌面端 `ecosystem_bridge.rs`）的安全规则见 `AGENTS.md` §4.2：CORS 白名单、Host 检查、未鉴权 health 只回 `ready`、本机 API Key 存系统钥匙串、不绑定 `0.0.0.0`。
+- 能力命名与错误规范：`CAN-HUB/docs/series/CAPABILITIES.md`。
+
 ## 4. 演进路线（与白皮书里程碑对应）
 
-- **M0（当前）**：建立最小 3-Crate Workspace（`core` / `providers` / `cli`）、完成 ADR 与本机 Ollama 连通性实测。
+> 以下为早期规划；当前已发布 v0.1.3，M0–M5 的主要能力均已落地。CAN 系列整合进度见 `CAN-HUB/docs/series/ROADMAP.md`。
+
+- **M0**：建立最小 3-Crate Workspace（`core` / `providers` / `cli`）、完成 ADR 与本机 Ollama 连通性实测。
 - **M1**：补齐 `can-translate-core` 完整翻译核心（语言识别、Prompt Builder、代码/URL 保护、`TranslationService`、流式与取消）。
 - **M2**：补齐 `OllamaProvider` 下载/删除/诊断 + `can-translate-platform` 资源检测 + `cantranslate mcp`。
 - **M3**：引入 `can-translate-storage`（SQLite + OS 凭据）与 OpenAI / Anthropic Providers + Local-first 策略路由。
