@@ -31,6 +31,7 @@ can-translate-core = { path = "../../../crates/can-translate-core" }
 can-translate-platform = { path = "../../../crates/can-translate-platform" }
 can-translate-providers = { path = "../../../crates/can-translate-providers" }
 can-translate-storage = { path = "../../../crates/can-translate-storage" }
+can-translate-http = { path = "../../../crates/can-translate-http" }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

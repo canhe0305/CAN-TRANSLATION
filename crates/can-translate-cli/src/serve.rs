@@ -7,15 +7,15 @@ use can_translate_core::{
     detect_language, DefaultTranslationService, Language, TranslationEvent, TranslationMode,
     TranslationRequest, TranslationService,
 };
-use serde::Deserialize;
-use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
-const MAX_HEADER_BYTES: usize = 16 * 1024;
-const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+use can_translate_http::{
+    extract_message_text, infer_target_language_from_prompt, language_to_bcp47, read_http_request,
+    token_matches, write_json_response, OpenAiChatRequest,
+};
 
 pub struct ServeOptions {
     pub host: String,
@@ -41,7 +41,8 @@ pub async fn run_http_server(
         .await
         .map_err(|e| format!("无法绑定 {addr}: {e}"))?;
 
-    let effective_key = opts.api_key.unwrap_or_else(|| {
+    // An empty --api-key would match nothing; generate one instead.
+    let effective_key = opts.api_key.filter(|k| !k.trim().is_empty()).unwrap_or_else(|| {
         let raw = Uuid::new_v4().simple().to_string();
         format!("can-srv-{}", &raw[..24])
     });
@@ -78,185 +79,6 @@ struct ServerState {
     default_model: String,
 }
 
-struct ParsedHttpRequest {
-    method: String,
-    path: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
-}
-
-async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttpRequest> {
-    let mut buf = Vec::with_capacity(2048);
-    let mut tmp = [0u8; 2048];
-    let header_end;
-    loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if buf.len() > MAX_HEADER_BYTES {
-            return None;
-        }
-    }
-
-    let head = std::str::from_utf8(&buf[..header_end]).ok()?;
-    let mut lines = head.split("\r\n");
-    let first = lines.next()?;
-    let mut parts = first.split_whitespace();
-    let method = parts.next()?.to_string();
-    let raw_path = parts.next()?;
-    let path = raw_path.split('?').next().unwrap_or(raw_path).to_string();
-
-    let mut headers = HashMap::new();
-    for line in lines {
-        if line.is_empty() {
-            continue;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-        }
-    }
-
-    let content_len: usize = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
-    if content_len > MAX_BODY_BYTES {
-        return None;
-    }
-
-    let mut body = buf[header_end..].to_vec();
-    while body.len() < content_len {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(content_len);
-
-    Some(ParsedHttpRequest {
-        method,
-        path,
-        headers,
-        body,
-    })
-}
-
-async fn write_json_response<T: serde::Serialize>(
-    stream: &mut TcpStream,
-    cors: &str,
-    status: u16,
-    reason: &str,
-    payload: &T,
-) -> std::io::Result<()> {
-    let body = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
-    let header = format!(
-        "HTTP/1.1 {status} {reason}\r\n\
-         Content-Type: application/json; charset=utf-8\r\n\
-         Content-Length: {}\r\n\
-         {cors}\
-         Connection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(header.as_bytes()).await?;
-    stream.write_all(&body).await?;
-    stream.flush().await
-}
-
-fn check_auth(headers: &HashMap<String, String>, expected_key: &str) -> bool {
-    if expected_key.is_empty() {
-        return true;
-    }
-    if let Some(val) = headers.get("authorization") {
-        if let Some(tok) = val.strip_prefix("Bearer ").or_else(|| val.strip_prefix("bearer ")) {
-            if tok.trim() == expected_key {
-                return true;
-            }
-        }
-    }
-    if let Some(key) = headers.get("x-api-key") {
-        if key.trim() == expected_key {
-            return true;
-        }
-    }
-    false
-}
-
-fn language_to_bcp47(lang: &Language) -> String {
-    match lang {
-        Language::Auto => "auto".to_string(),
-        Language::ChineseSimplified => "zh-CN".to_string(),
-        Language::ChineseTraditional => "zh-TW".to_string(),
-        Language::English => "en".to_string(),
-        Language::Japanese => "ja".to_string(),
-        Language::Korean => "ko".to_string(),
-        Language::French => "fr".to_string(),
-        Language::German => "de".to_string(),
-        Language::Spanish => "es".to_string(),
-        Language::Other(s) => s.clone(),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct OpenAiChatRequest {
-    #[serde(default)]
-    model: Option<String>,
-    messages: Vec<OpenAiMessage>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    stream: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct OpenAiMessage {
-    role: String,
-    content: serde_json::Value,
-}
-
-fn extract_message_text(content: &serde_json::Value) -> String {
-    if let Some(s) = content.as_str() {
-        return s.to_string();
-    }
-    if let Some(arr) = content.as_array() {
-        let mut out = Vec::new();
-        for item in arr {
-            if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
-                out.push(t);
-            }
-        }
-        return out.join("\n");
-    }
-    String::new()
-}
-
-fn infer_target_language_from_prompt(system_prompt: &str, user_text: &str) -> Language {
-    let probe = format!("{} {}", system_prompt, &user_text.chars().take(160).collect::<String>())
-        .to_lowercase();
-    if probe.contains("traditional chinese") || probe.contains("繁體中文") || probe.contains("繁体中文") || probe.contains("zh-tw") {
-        return Language::ChineseTraditional;
-    }
-    if probe.contains("chinese") || probe.contains("中文") || probe.contains("zh-cn") {
-        return Language::ChineseSimplified;
-    }
-    if probe.contains("english") || probe.contains("英文") || probe.contains("英语") {
-        return Language::English;
-    }
-    if probe.contains("japanese") || probe.contains("日语") || probe.contains("日本語") {
-        return Language::Japanese;
-    }
-    let detected = detect_language(user_text, Language::English).language;
-    match detected {
-        Language::ChineseSimplified | Language::ChineseTraditional => Language::English,
-        _ => Language::ChineseSimplified,
-    }
-}
-
 async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> std::io::Result<()> {
     let Some(req) = read_http_request(&mut stream).await else {
         return Ok(());
@@ -283,7 +105,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
         return stream.flush().await;
     }
 
-    let authorized = check_auth(&req.headers, &state.api_key);
+    let authorized = token_matches(&req.headers, &[&state.api_key]);
 
     if req.method == "GET" && (req.path == "/v1/health" || req.path == "/health") {
         // Unauthenticated callers only learn that the service is up and ready.

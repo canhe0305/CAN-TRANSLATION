@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 can-protocol = { path = "../can-protocol" }
 can-translate-core = { path = "../can-translate-core" }
+can-translate-http = { path = "../can-translate-http" }
 can-translate-platform = { path = "../can-translate-platform" }
 can-translate-providers = { path = "../can-translate-providers" }
 clap.workspace = true

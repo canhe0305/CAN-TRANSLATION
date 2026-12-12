@@ -282,6 +282,7 @@ dependencies = [
  "base64 0.22.1",
  "can-protocol",
  "can-translate-core",
+ "can-translate-http",
  "can-translate-platform",
  "can-translate-providers",
  "can-translate-storage",
@@ -308,6 +309,16 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+]
+
+[[package]]
+name = "can-translate-http"
+version = "0.1.3"
+dependencies = [
+ "can-translate-core",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

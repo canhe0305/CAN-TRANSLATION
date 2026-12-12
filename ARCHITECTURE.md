@@ -29,6 +29,7 @@ CAN Translate 采用严格分层的 Rust Workspace 架构，确保**翻译核心
 | **Provider Layer** | `crates/can-translate-providers` | `TranslationProvider` Trait、`ProviderRegistry`、Ollama / OpenAI / Anthropic 独立实现 | 严禁反向依赖 UI 或覆盖 Core 公共请求结构 |
 | **Storage Layer (M3)** | `crates/can-translate-storage` | SQLite 本地持久化 + OS 凭据管理封装 | 严禁将 API Key 存入 SQLite 或明文 JSON |
 | **Platform Layer (M2/M5)** | `crates/can-translate-platform` | 硬件资源探测、全局快捷键、划词捕获、剪贴板安全读写（`windows.rs` / `macos.rs` 条件编译隔离） | 严禁在公共逻辑中散落平台 `cfg` |
+| **本机 HTTP 共用层** | `crates/can-translate-http` | CLI `serve.rs` 与桌面端 `ecosystem_bridge.rs` 共用的请求解析、JSON 响应、令牌校验（空 key 永不通过）、OpenAI 兼容结构与目标语言推断 | 不含路由与状态；路由仍在两个服务里各写一份，改路由要两边同步 |
 | **CLI & MCP 入口** | `crates/can-translate-cli` | `cantranslate` 二进制：人类可读与 `--json` 输出、MCP JSON-RPC 2.0 stdio 服务 | 严禁依赖 `tauri` |
 | **Desktop 壳层 (M4)** | `apps/desktop/src-tauri` + `web/` | 无边框 Tauri 2 主窗口与悬浮快译窗、React 19 + TS + CANS CSS Tokens | UI 不直接请求 Ollama 或云端 API |
 

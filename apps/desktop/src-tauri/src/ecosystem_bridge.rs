@@ -8,22 +8,23 @@ use can_translate_core::{
     detect_language, Language, TranslationEvent, TranslationMode, TranslationProvider,
     TranslationRequest, TranslationService,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Manager;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::AppState;
 use can_translate_storage::CredentialStore;
-
-const MAX_HEADER_BYTES: usize = 16 * 1024;
-const MAX_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MiB per translation request
+use can_translate_http::{
+    extract_message_text, infer_target_language_from_prompt, language_to_bcp47, read_http_request,
+    token_matches, write_json_response, OpenAiChatRequest,
+};
 
 pub const NATIVE_HOST_NAME: &str = "app.can.translate";
 pub const CAN_EXTENSION_ID: &str = "hodhmahfbnkcfhiiacbdkpbhoodpjicd";
@@ -816,237 +817,20 @@ async fn bind_service_listener(bind_host: &str, preferred_port: u16) -> Option<T
     TcpListener::bind((bind_host, 0)).await.ok()
 }
 
-struct ParsedHttpRequest {
-    method: String,
-    path: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
-}
-
-async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttpRequest> {
-    let mut buf = Vec::with_capacity(2048);
-    let mut tmp = [0u8; 2048];
-    let header_end;
-    loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if buf.len() > MAX_HEADER_BYTES {
-            return None;
-        }
-    }
-
-    let head = std::str::from_utf8(&buf[..header_end]).ok()?;
-    let mut lines = head.split("\r\n");
-    let first = lines.next()?;
-    let mut parts = first.split_whitespace();
-    let method = parts.next()?.to_string();
-    let raw_path = parts.next()?;
-    let path = raw_path.split('?').next().unwrap_or(raw_path).to_string();
-
-    let mut headers = HashMap::new();
-    for line in lines {
-        if line.is_empty() {
-            continue;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-        }
-    }
-
-    let content_len: usize = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
-    if content_len > MAX_BODY_BYTES {
-        return None;
-    }
-
-    let mut body = buf[header_end..].to_vec();
-    while body.len() < content_len {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(content_len);
-
-    Some(ParsedHttpRequest {
-        method,
-        path,
-        headers,
-        body,
-    })
-}
-
-async fn write_json_response<T: serde::Serialize>(
-    stream: &mut TcpStream,
-    cors: &str,
-    status: u16,
-    reason: &str,
-    payload: &T,
-) -> std::io::Result<()> {
-    let body = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
-    let header = format!(
-        "HTTP/1.1 {status} {reason}\r\n\
-         Content-Type: application/json; charset=utf-8\r\n\
-         Content-Length: {}\r\n\
-         {cors}\
-         Connection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(header.as_bytes()).await?;
-    stream.write_all(&body).await?;
-    stream.flush().await
-}
-
-fn extract_request_token(headers: &HashMap<String, String>) -> Option<&str> {
-    if let Some(val) = headers.get("authorization") {
-        let trimmed = val.trim();
-        if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
-            return Some(trimmed[7..].trim());
-        }
-    }
-    headers.get("x-api-key").map(|s| s.trim())
-}
-
 fn check_auth(
     headers: &HashMap<String, String>,
     runtime_token: &str,
     app: &tauri::AppHandle,
 ) -> bool {
-    let Some(provided) = extract_request_token(headers) else {
-        return false;
-    };
-    if provided == runtime_token {
+    if token_matches(headers, &[runtime_token]) {
         return true;
     }
     if let Some(st) = app.try_state::<AppState>() {
         if is_local_api_enabled(&st) || is_service_mode_enabled(&st) {
-            let local_key = ensure_local_api_key(&st);
-            if provided == local_key {
-                return true;
-            }
+            return token_matches(headers, &[&ensure_local_api_key(&st)]);
         }
     }
     false
-}
-
-fn language_to_bcp47(lang: &Language) -> String {
-    match lang {
-        Language::Auto => "auto".to_string(),
-        Language::ChineseSimplified => "zh-CN".to_string(),
-        Language::ChineseTraditional => "zh-TW".to_string(),
-        Language::English => "en".to_string(),
-        Language::Japanese => "ja".to_string(),
-        Language::Korean => "ko".to_string(),
-        Language::French => "fr".to_string(),
-        Language::German => "de".to_string(),
-        Language::Spanish => "es".to_string(),
-        Language::Other(s) => s.clone(),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct OpenAiChatRequest {
-    #[serde(default)]
-    model: Option<String>,
-    messages: Vec<OpenAiMessage>,
-    #[serde(default)]
-    stream: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct OpenAiMessage {
-    role: String,
-    content: serde_json::Value,
-}
-
-fn extract_message_text(content: &serde_json::Value) -> String {
-    if let Some(s) = content.as_str() {
-        return s.to_string();
-    }
-    if let Some(arr) = content.as_array() {
-        let mut out = Vec::new();
-        for item in arr {
-            if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
-                out.push(t);
-            }
-        }
-        return out.join("\n");
-    }
-    String::new()
-}
-
-/// Infer target language from an OpenAI-style translation prompt (e.g., Immersive Translate,
-/// Bob, Raycast, or Dia custom model calls). Falls back to auto-flipping Chinese <-> English.
-fn infer_target_language_from_prompt(system_prompt: &str, user_text: &str) -> Language {
-    let probe = format!("{} {}", system_prompt, &user_text.chars().take(160).collect::<String>())
-        .to_lowercase();
-
-    let rules: &[(&[&str], Language)] = &[
-        (
-            &["traditional chinese", "繁体中文", "繁體中文", "zh-tw", "zh-hk"],
-            Language::ChineseTraditional,
-        ),
-        (
-            &[
-                "simplified chinese",
-                "into chinese",
-                "to chinese",
-                "翻译成中文",
-                "译成中文",
-                "翻译为中文",
-                "简体中文",
-                "zh-cn",
-                "中文",
-            ],
-            Language::ChineseSimplified,
-        ),
-        (
-            &["into english", "to english", "翻译成英文", "翻译成英语", "译成英文", "英语", "英文"],
-            Language::English,
-        ),
-        (
-            &["into japanese", "to japanese", "翻译成日语", "翻译成日文", "日本語", "日语"],
-            Language::Japanese,
-        ),
-        (
-            &["into korean", "to korean", "翻译成韩语", "翻译成韩文", "한국어", "韩语"],
-            Language::Korean,
-        ),
-        (
-            &["into french", "to french", "翻译成法语", "français", "法语"],
-            Language::French,
-        ),
-        (
-            &["into german", "to german", "翻译成德语", "deutsch", "德语"],
-            Language::German,
-        ),
-        (
-            &["into spanish", "to spanish", "翻译成西班牙语", "español", "西班牙语"],
-            Language::Spanish,
-        ),
-    ];
-
-    for (keywords, lang) in rules {
-        if keywords.iter().any(|k| probe.contains(k)) {
-            return lang.clone();
-        }
-    }
-
-    let detected = detect_language(user_text, Language::English).language;
-    match detected {
-        Language::ChineseSimplified | Language::ChineseTraditional => Language::English,
-        _ => Language::ChineseSimplified,
-    }
 }
 
 async fn handle_connection(

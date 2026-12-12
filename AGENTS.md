@@ -54,6 +54,7 @@ CAN-TRANSLATION/
 ├── config/recommended-models.json     # Curated local .litertlm / Ollama model catalog
 ├── crates/
 │   ├── can-protocol/                  # CAN SERIES shared contract (manifest/lease/envelope/errors/CORS+Host guards). Also used by CAN HUB — see §4.1
+│   ├── can-translate-http/            # Shared HTTP parsing/response/token/OpenAI helpers for both local servers — see §4.2
 │   ├── can-translate-core/            # Pure Rust domain types, Language detection, Prompt/Protection, TranslationService (zero UI deps)
 │   ├── can-translate-providers/       # Provider adapters: LiteRT-LM C ABI (GPU/CPU + audio), Ollama, OpenAI-compatible (DeepSeek/GLM/OpenAI/OpenRouter), Anthropic
 │   ├── can-translate-storage/         # Local SQLite (settings & history) + OS Credential Store (keyring v3)
@@ -105,7 +106,7 @@ CAN-TRANSLATION/
 
 ### 4.2 Local HTTP service security model (`serve.rs` and `ecosystem_bridge.rs`)
 
-Both HTTP servers (CLI `cantranslate serve` and the desktop loopback bridge) must keep these rules. Shared helpers live in `can-protocol`.
+Both HTTP servers (CLI `cantranslate serve` and the desktop loopback bridge) must keep these rules. Security helpers live in `can-protocol`; request parsing, response writing, token checks (`token_matches`) and the OpenAI-compatible helpers live in `crates/can-translate-http`.
 
 1. **CORS allowlist, never `*`**: `cors_response_headers(origin)` only answers Tauri WebViews (`tauri://localhost`, `http(s)://tauri.localhost`), the official extension (`chrome-extension://hodhmahfbnkcfhiiacbdkpbhoodpjicd`) and loopback pages. Other origins get no CORS headers.
 2. **Host header guard (DNS rebinding)**: `is_allowed_host_header()` accepts IP literals, `localhost`, `*.ts.net` and single-label MagicDNS names; anything else gets `403`.
@@ -113,7 +114,9 @@ Both HTTP servers (CLI `cantranslate serve` and the desktop loopback bridge) mus
 4. **Local API key lives in the OS keychain** (service `app.can.translate`, account `local-api-key`), cached in memory. Older SQLite values (`local_api.key`) are migrated on first read and cleared; SQLite is only a fallback if the keychain is unavailable.
 5. **No `0.0.0.0`**: CLI `serve` refuses wildcard binds (`is_wildcard_bind`). Desktop `network` mode listens on `127.0.0.1` **plus** this machine's Tailscale IP (same port); loopback is always served so the extension, native host and CAN HUB keep working.
 
-Known debt: the two servers are still separate hand-written HTTP implementations; merging them is on the CAN-HUB roadmap.
+6. **Empty keys never authenticate**: `token_matches` rejects empty provided or configured keys; CLI `serve --api-key ""` generates a random key instead of disabling auth.
+
+Known debt: the low-level HTTP code is shared (`can-translate-http`), but routing is still written twice (`handle_connection` in both servers) because their state differs (CLI `ServerState` vs desktop `AppHandle`). When adding or changing a route, change both.
 
 ---
 

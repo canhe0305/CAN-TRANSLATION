@@ -7,6 +7,7 @@ members = [
     "crates/can-translate-providers",
     "crates/can-translate-storage",
     "crates/can-translate-cli",
+    "crates/can-translate-http",
 ]
 
 [workspace.package]

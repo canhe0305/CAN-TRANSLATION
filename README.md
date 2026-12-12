@@ -60,6 +60,7 @@ CAN-TRANSLATION/
 ├── config/recommended-models.json     # 推荐本地模型目录
 ├── crates/
 │   ├── can-protocol/                  # CAN 系列共享契约（CAN HUB 也依赖它）
+│   ├── can-translate-http/            # 两个本机 HTTP 服务共用的解析、鉴权与 OpenAI 兼容辅助
 │   ├── can-translate-core/            # 纯 Rust 翻译核心、语种识别与提示词/占位符保护
 │   ├── can-translate-providers/       # LiteRT-LM、Ollama、OpenAI 兼容、Anthropic 适配器
 │   ├── can-translate-storage/         # 本地 SQLite 与系统凭据库（keyring v3）
