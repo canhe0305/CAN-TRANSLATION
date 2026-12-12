@@ -1323,8 +1323,8 @@ export function SettingsModal({
                       </option>
                       <option value="network">
                         {uiLang === "en"
-                          ? "Direct Tailnet / LAN IP (0.0.0.0)"
-                          : "Tailnet / 局域网 IP 直连（0.0.0.0）"}
+                          ? "Direct Tailnet IP (Tailscale only)"
+                          : "Tailnet IP 直连（仅 Tailscale）"}
                       </option>
                     </select>
                     <span className="cans-pill" style={{ fontSize: 11 }}>

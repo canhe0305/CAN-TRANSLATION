@@ -102,7 +102,7 @@ enum Commands {
 
     /// Start headless HTTP/SSE Service Mode server (for Tailscale Serve or remote CAN clients)
     Serve {
-        /// Bind host (default: 127.0.0.1 for Tailscale Serve; use 0.0.0.0 for direct LAN/Tailnet IP)
+        /// Bind host (default: 127.0.0.1 for Tailscale Serve; or a Tailscale IP 100.x.y.z. 0.0.0.0 is refused)
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
 

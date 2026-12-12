@@ -81,6 +81,8 @@
     {
       "name": "word-to-translation",
       "from": "can-word",
+      "status": "planned",
+      "note": "canword 尚无 text 子命令，见 CAN-HUB docs/series/ROADMAP.md",
       "example": "canword text document.docx | cantranslate translate --to en --mode natural"
     }
   ],

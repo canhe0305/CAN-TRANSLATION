@@ -1,5 +1,5 @@
 use can_protocol::{
-    can_home_dir, now_ms, register_app, write_runtime_lease, AppManifest, CanEnvelope,
+    can_home_dir, cors_response_headers, is_allowed_host_header, now_ms, register_app, write_runtime_lease, AppManifest, CanEnvelope,
     CapabilitiesApiResponse, DetectApiRequest, DetectApiResponse, HealthApiResponse, RuntimeLease,
     TranslateApiRequest, TranslateApiResponse, APP_ID_TRANSLATE, DEFAULT_TRANSLATE_PORT,
     PROTOCOL_VERSION,
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Manager;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -20,6 +20,7 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::AppState;
+use can_translate_storage::CredentialStore;
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MiB per translation request
@@ -27,13 +28,18 @@ const MAX_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MiB per translation request
 pub const NATIVE_HOST_NAME: &str = "app.can.translate";
 pub const CAN_EXTENSION_ID: &str = "hodhmahfbnkcfhiiacbdkpbhoodpjicd";
 const SETTING_LOCAL_API_ENABLED: &str = "local_api.enabled";
+/// Legacy SQLite location of the local API key; migrated to the OS keychain on first read.
 const SETTING_LOCAL_API_KEY: &str = "local_api.key";
+/// Account name of the local API key inside the OS keychain (service `app.can.translate`).
+const LOCAL_API_KEY_CRED_ID: &str = "local-api-key";
 const SETTING_SERVICE_MODE_ENABLED: &str = "service_mode.enabled";
 const SETTING_SERVICE_MODE_PORT: &str = "service_mode.port";
 const SETTING_SERVICE_MODE_BIND: &str = "service_mode.bind_mode";
 
 static BOUND_PORT: AtomicU16 = AtomicU16::new(0);
 static SERVER_RELOAD: OnceLock<Arc<Notify>> = OnceLock::new();
+/// In-memory copy of the local API key so each request does not hit the keychain.
+static LOCAL_API_KEY_CACHE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
 fn reload_notify() -> Arc<Notify> {
     Arc::clone(SERVER_RELOAD.get_or_init(|| Arc::new(Notify::new())))
@@ -103,22 +109,78 @@ pub fn is_headless_launch() -> bool {
     std::env::args().any(|a| a == "--headless" || a == "--daemon")
 }
 
-pub fn ensure_local_api_key(state: &AppState) -> String {
-    if let Ok(Some(existing)) = state.storage.get_setting(SETTING_LOCAL_API_KEY) {
-        let trimmed = existing.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
+fn local_api_key_cache() -> &'static Mutex<Option<String>> {
+    LOCAL_API_KEY_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn legacy_sqlite_local_api_key(state: &AppState) -> Option<String> {
+    state
+        .storage
+        .get_setting(SETTING_LOCAL_API_KEY)
+        .ok()
+        .flatten()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn clear_legacy_sqlite_local_api_key(state: &AppState) {
+    if legacy_sqlite_local_api_key(state).is_some() {
+        let _ = state.storage.set_setting(SETTING_LOCAL_API_KEY, "");
     }
-    let key = generate_local_api_key();
-    let _ = state.storage.set_setting(SETTING_LOCAL_API_KEY, &key);
+}
+
+/// Persist the key in the OS keychain; fall back to SQLite only if the keychain is unavailable.
+fn store_local_api_key(state: &AppState, key: &str) {
+    if state.creds.set_api_key(LOCAL_API_KEY_CRED_ID, key).is_ok() {
+        clear_legacy_sqlite_local_api_key(state);
+    } else {
+        let _ = state.storage.set_setting(SETTING_LOCAL_API_KEY, key);
+    }
+}
+
+fn load_or_create_local_api_key(state: &AppState) -> String {
+    match state.creds.get_api_key(LOCAL_API_KEY_CRED_ID) {
+        Ok(Some(existing)) if !existing.trim().is_empty() => {
+            clear_legacy_sqlite_local_api_key(state);
+            existing.trim().to_string()
+        }
+        Ok(_) => {
+            // Migrate a key from older versions (stored in SQLite), or create a new one.
+            let key = legacy_sqlite_local_api_key(state).unwrap_or_else(generate_local_api_key);
+            store_local_api_key(state, &key);
+            key
+        }
+        Err(_) => legacy_sqlite_local_api_key(state).unwrap_or_else(|| {
+            let key = generate_local_api_key();
+            let _ = state.storage.set_setting(SETTING_LOCAL_API_KEY, &key);
+            key
+        }),
+    }
+}
+
+pub fn ensure_local_api_key(state: &AppState) -> String {
+    let mut cache = local_api_key_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(key) = cache.as_ref() {
+        return key.clone();
+    }
+    let key = load_or_create_local_api_key(state);
+    *cache = Some(key.clone());
     key
 }
 
 pub fn regenerate_local_api_key(state: &AppState) -> String {
     let key = generate_local_api_key();
-    let _ = state.storage.set_setting(SETTING_LOCAL_API_KEY, &key);
+    store_local_api_key(state, &key);
+    *local_api_key_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(key.clone());
     key
+}
+
+/// Bind address for "network" mode: this machine's Tailscale IP only, never `0.0.0.0`.
+/// Returns `None` when Tailscale is not running, in which case the caller stays on loopback.
+fn tailnet_bind_host() -> Option<String> {
+    detect_tailscale_status()
+        .tailnet_ip
+        .filter(|ip| ip.parse::<std::net::IpAddr>().is_ok())
 }
 
 pub fn is_local_api_enabled(state: &AppState) -> bool {
@@ -244,14 +306,17 @@ pub fn get_service_mode_info(state: &AppState) -> ServiceModeInfo {
         service_mode_port(state)
     };
     let bind_mode = service_mode_bind_mode(state);
-    let bind_host = if bind_mode == "network" {
-        "0.0.0.0".to_string()
-    } else {
-        "127.0.0.1".to_string()
-    };
     let enabled = is_service_mode_enabled(state);
     let api_key = ensure_local_api_key(state);
     let tailscale = detect_tailscale_status();
+    let bind_host = if bind_mode == "network" {
+        tailscale
+            .tailnet_ip
+            .clone()
+            .unwrap_or_else(|| "127.0.0.1".to_string())
+    } else {
+        "127.0.0.1".to_string()
+    };
     let direct_endpoint = if bind_mode == "network" {
         tailscale
             .tailnet_ip
@@ -646,20 +711,13 @@ pub fn spawn_loopback_server(app: tauri::AppHandle) {
 
         let notify = reload_notify();
         loop {
-            let (preferred_port, bind_host) = app
+            let (preferred_port, network_mode) = app
                 .try_state::<AppState>()
-                .map(|st| {
-                    let p = service_mode_port(&st);
-                    let host = if service_mode_bind_mode(&st) == "network" {
-                        "0.0.0.0"
-                    } else {
-                        "127.0.0.1"
-                    };
-                    (p, host)
-                })
-                .unwrap_or((DEFAULT_TRANSLATE_PORT, "127.0.0.1"));
+                .map(|st| (service_mode_port(&st), service_mode_bind_mode(&st) == "network"))
+                .unwrap_or((DEFAULT_TRANSLATE_PORT, false));
 
-            let listener = match bind_service_listener(bind_host, preferred_port).await {
+            // Loopback is always served (browser extension, native host, CAN HUB, other CAN apps).
+            let listener = match bind_service_listener("127.0.0.1", preferred_port).await {
                 Some(l) => l,
                 None => return,
             };
@@ -668,6 +726,17 @@ pub fn spawn_loopback_server(app: tauri::AppHandle) {
                 Err(_) => return,
             };
             BOUND_PORT.store(port, Ordering::Relaxed);
+
+            // "network" mode additionally listens on this machine's Tailscale IP (same port),
+            // instead of 0.0.0.0, so the service is reachable over the tailnet but not the LAN.
+            let tailnet_listener = if network_mode {
+                match tailnet_bind_host() {
+                    Some(ip) => TcpListener::bind((ip.as_str(), port)).await.ok(),
+                    None => None,
+                }
+            } else {
+                None
+            };
 
             let lease = RuntimeLease {
                 protocol: PROTOCOL_VERSION,
@@ -685,6 +754,9 @@ pub fn spawn_loopback_server(app: tauri::AppHandle) {
                     "capabilities".to_string(),
                 ],
                 started_at_ms: now_ms(),
+                max_concurrency: None,
+                models: Vec::new(),
+                data_policy: None,
             };
             let _ = write_runtime_lease(&lease);
 
@@ -703,12 +775,33 @@ pub fn spawn_loopback_server(app: tauri::AppHandle) {
                             let _ = handle_connection(stream, app_clone, tok_clone).await;
                         });
                     }
+                    accepted = accept_optional(tailnet_listener.as_ref()) => {
+                        let Ok((stream, _peer)) = accepted else {
+                            continue;
+                        };
+                        let app_clone = app.clone();
+                        let tok_clone = Arc::clone(&token);
+                        tauri::async_runtime::spawn(async move {
+                            let _ = handle_connection(stream, app_clone, tok_clone).await;
+                        });
+                    }
                 }
             }
             drop(listener);
+            drop(tailnet_listener);
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         }
     });
+}
+
+/// Accept on an optional listener; never resolves when there is none.
+async fn accept_optional(
+    listener: Option<&TcpListener>,
+) -> std::io::Result<(TcpStream, std::net::SocketAddr)> {
+    match listener {
+        Some(l) => l.accept().await,
+        None => std::future::pending().await,
+    }
 }
 
 async fn bind_service_listener(bind_host: &str, preferred_port: u16) -> Option<TcpListener> {
@@ -795,6 +888,7 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttpRequest> 
 
 async fn write_json_response<T: serde::Serialize>(
     stream: &mut TcpStream,
+    cors: &str,
     status: u16,
     reason: &str,
     payload: &T,
@@ -804,9 +898,7 @@ async fn write_json_response<T: serde::Serialize>(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: application/json; charset=utf-8\r\n\
          Content-Length: {}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Headers: Authorization, Content-Type, X-API-Key\r\n\
-         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+         {cors}\
          Connection: close\r\n\r\n",
         body.len()
     );
@@ -966,16 +1058,28 @@ async fn handle_connection(
         return Ok(());
     };
 
+    let cors = cors_response_headers(req.headers.get("origin").map(String::as_str));
+
+    // DNS rebinding guard: refuse requests addressed to foreign domain names.
+    if let Some(host) = req.headers.get("host") {
+        if !is_allowed_host_header(host) {
+            let err = serde_json::json!({ "ok": false, "error": "Host not allowed" });
+            return write_json_response(&mut stream, &cors, 403, "Forbidden", &err).await;
+        }
+    }
+
     if req.method.eq_ignore_ascii_case("OPTIONS") {
-        let resp = "HTTP/1.1 204 No Content\r\n\
-                    Access-Control-Allow-Origin: *\r\n\
-                    Access-Control-Allow-Headers: Authorization, Content-Type, X-API-Key\r\n\
-                    Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-                    Content-Length: 0\r\n\
-                    Connection: close\r\n\r\n";
+        let resp = format!(
+            "HTTP/1.1 204 No Content\r\n\
+             {cors}\
+             Content-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        );
         stream.write_all(resp.as_bytes()).await?;
         return stream.flush().await;
     }
+
+    let authorized = check_auth(&req.headers, &token, &app);
 
     if req.method == "GET" && (req.path == "/v1/health" || req.path == "/health") {
         let (provider, model, ready) = app
@@ -1003,6 +1107,11 @@ async fn handle_connection(
             })
             .unwrap_or_else(|| ("litert".to_string(), crate::DEFAULT_MODEL_ID.to_string(), false));
 
+        // Unauthenticated callers only learn that the service is up and whether it is ready.
+        if !authorized {
+            let env = CanEnvelope::ok("health", HealthApiResponse::minimal(APP_ID_TRANSLATE, ready));
+            return write_json_response(&mut stream, &cors, 200, "OK", &env).await;
+        }
         let env = CanEnvelope::ok(
             "health",
             HealthApiResponse {
@@ -1021,7 +1130,18 @@ async fn handle_connection(
                 ],
             },
         );
-        return write_json_response(&mut stream, 200, "OK", &env).await;
+        return write_json_response(&mut stream, &cors, 200, "OK", &env).await;
+    }
+
+    if !authorized {
+        let err = serde_json::json!({
+            "ok": false,
+            "error": {
+                "message": "Missing or invalid Bearer token",
+                "type": "authentication_error"
+            }
+        });
+        return write_json_response(&mut stream, &cors, 401, "Unauthorized", &err).await;
     }
 
     if req.method == "GET" && req.path == "/v1/capabilities" {
@@ -1071,19 +1191,9 @@ async fn handle_connection(
                 openai_compatible: true,
             },
         );
-        return write_json_response(&mut stream, 200, "OK", &env).await;
+        return write_json_response(&mut stream, &cors, 200, "OK", &env).await;
     }
 
-    if !check_auth(&req.headers, &token, &app) {
-        let err = serde_json::json!({
-            "ok": false,
-            "error": {
-                "message": "Missing or invalid Bearer token",
-                "type": "authentication_error"
-            }
-        });
-        return write_json_response(&mut stream, 401, "Unauthorized", &err).await;
-    }
 
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/v1/models") => {
@@ -1124,7 +1234,7 @@ async fn handle_connection(
                 "object": "list",
                 "data": models
             });
-            write_json_response(&mut stream, 200, "OK", &payload).await
+            write_json_response(&mut stream, &cors, 200, "OK", &payload).await
         }
         ("POST", "/v1/chat/completions") => {
             let parsed: Result<OpenAiChatRequest, _> = serde_json::from_slice(&req.body);
@@ -1137,14 +1247,14 @@ async fn handle_connection(
                             "type": "invalid_request_error"
                         }
                     });
-                    return write_json_response(&mut stream, 400, "Bad Request", &err).await;
+                    return write_json_response(&mut stream, &cors, 400, "Bad Request", &err).await;
                 }
             };
             let Some(st) = app.try_state::<AppState>() else {
                 let err = serde_json::json!({
                     "error": { "message": "App state unavailable", "type": "server_error" }
                 });
-                return write_json_response(&mut stream, 503, "Service Unavailable", &err).await;
+                return write_json_response(&mut stream, &cors, 503, "Service Unavailable", &err).await;
             };
 
             let mut system_parts = Vec::new();
@@ -1164,7 +1274,7 @@ async fn handle_connection(
                 let err = serde_json::json!({
                     "error": { "message": "No user message content provided", "type": "invalid_request_error" }
                 });
-                return write_json_response(&mut stream, 400, "Bad Request", &err).await;
+                return write_json_response(&mut stream, &cors, 400, "Bad Request", &err).await;
             }
 
             let system_joined = system_parts.join("\n");
@@ -1207,6 +1317,7 @@ async fn handle_connection(
                         });
                         return write_json_response(
                             &mut stream,
+                            &cors,
                             500,
                             "Internal Server Error",
                             &payload,
@@ -1215,11 +1326,13 @@ async fn handle_connection(
                     }
                 };
 
-                let sse_head = "HTTP/1.1 200 OK\r\n\
-                                Content-Type: text/event-stream; charset=utf-8\r\n\
-                                Cache-Control: no-cache\r\n\
-                                Access-Control-Allow-Origin: *\r\n\
-                                Connection: close\r\n\r\n";
+                let sse_head = format!(
+                    "HTTP/1.1 200 OK\r\n\
+                     Content-Type: text/event-stream; charset=utf-8\r\n\
+                     Cache-Control: no-cache\r\n\
+                     {cors}\
+                     Connection: close\r\n\r\n"
+                );
                 stream.write_all(sse_head.as_bytes()).await?;
                 stream.flush().await?;
 
@@ -1306,7 +1419,7 @@ async fn handle_connection(
                                 "total_tokens": 0
                             }
                         });
-                        write_json_response(&mut stream, 200, "OK", &payload).await
+                        write_json_response(&mut stream, &cors, 200, "OK", &payload).await
                     }
                     Err(err) => {
                         let payload = serde_json::json!({
@@ -1315,7 +1428,7 @@ async fn handle_connection(
                                 "type": "server_error"
                             }
                         });
-                        write_json_response(&mut stream, 500, "Internal Server Error", &payload)
+                        write_json_response(&mut stream, &cors, 500, "Internal Server Error", &payload)
                             .await
                     }
                 }
@@ -1332,12 +1445,12 @@ async fn handle_connection(
                             language: language_to_bcp47(&outcome.language),
                         },
                     );
-                    write_json_response(&mut stream, 200, "OK", &env).await
+                    write_json_response(&mut stream, &cors, 200, "OK", &env).await
                 }
                 Err(e) => {
                     let env: CanEnvelope<()> =
                         CanEnvelope::err("detect", format!("invalid json body: {e}"));
-                    write_json_response(&mut stream, 400, "Bad Request", &env).await
+                    write_json_response(&mut stream, &cors, 400, "Bad Request", &env).await
                 }
             }
         }
@@ -1348,12 +1461,12 @@ async fn handle_connection(
                 Err(e) => {
                     let env: CanEnvelope<()> =
                         CanEnvelope::err("translate", format!("invalid json body: {e}"));
-                    return write_json_response(&mut stream, 400, "Bad Request", &env).await;
+                    return write_json_response(&mut stream, &cors, 400, "Bad Request", &env).await;
                 }
             };
             let Some(st) = app.try_state::<AppState>() else {
                 let env: CanEnvelope<()> = CanEnvelope::err("translate", "app state unavailable");
-                return write_json_response(&mut stream, 503, "Service Unavailable", &env).await;
+                return write_json_response(&mut stream, &cors, 503, "Service Unavailable", &env).await;
             };
             let service = st.build_service();
             let target_lang_code = body.target_language.clone();
@@ -1399,12 +1512,12 @@ async fn handle_connection(
                             duration_ms: res.duration_ms,
                         },
                     );
-                    write_json_response(&mut stream, 200, "OK", &env).await
+                    write_json_response(&mut stream, &cors, 200, "OK", &env).await
                 }
                 Err(err) => {
                     let env: CanEnvelope<()> =
                         CanEnvelope::err("translate", format!("{} ({})", err.message, err.suggestion));
-                    write_json_response(&mut stream, 500, "Internal Server Error", &env).await
+                    write_json_response(&mut stream, &cors, 500, "Internal Server Error", &env).await
                 }
             }
         }
@@ -1415,13 +1528,13 @@ async fn handle_connection(
                 Err(e) => {
                     let env: CanEnvelope<()> =
                         CanEnvelope::err("translate_stream", format!("invalid json body: {e}"));
-                    return write_json_response(&mut stream, 400, "Bad Request", &env).await;
+                    return write_json_response(&mut stream, &cors, 400, "Bad Request", &env).await;
                 }
             };
             let Some(st) = app.try_state::<AppState>() else {
                 let env: CanEnvelope<()> =
                     CanEnvelope::err("translate_stream", "app state unavailable");
-                return write_json_response(&mut stream, 503, "Service Unavailable", &env).await;
+                return write_json_response(&mut stream, &cors, 503, "Service Unavailable", &env).await;
             };
             let service = st.build_service();
             let target_lang_code = body.target_language.clone();
@@ -1458,16 +1571,18 @@ async fn handle_connection(
                         "translate_stream",
                         format!("{} ({})", err.message, err.suggestion),
                     );
-                    return write_json_response(&mut stream, 500, "Internal Server Error", &env)
+                    return write_json_response(&mut stream, &cors, 500, "Internal Server Error", &env)
                         .await;
                 }
             };
 
-            let sse_head = "HTTP/1.1 200 OK\r\n\
-                            Content-Type: text/event-stream; charset=utf-8\r\n\
-                            Cache-Control: no-cache\r\n\
-                            Access-Control-Allow-Origin: *\r\n\
-                            Connection: close\r\n\r\n";
+            let sse_head = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: text/event-stream; charset=utf-8\r\n\
+                 Cache-Control: no-cache\r\n\
+                 {cors}\
+                 Connection: close\r\n\r\n"
+            );
             stream.write_all(sse_head.as_bytes()).await?;
             stream.flush().await?;
 
@@ -1511,7 +1626,7 @@ async fn handle_connection(
         }
         _ => {
             let env: CanEnvelope<()> = CanEnvelope::err("not_found", "unknown endpoint");
-            write_json_response(&mut stream, 404, "Not Found", &env).await
+            write_json_response(&mut stream, &cors, 404, "Not Found", &env).await
         }
     }
 }

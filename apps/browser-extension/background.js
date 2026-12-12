@@ -41,7 +41,10 @@ function resolveTargetLang(text, pref) {
 
 async function healthViaHttp(settings) {
   const base = (settings.httpBaseUrl || DEFAULT_HTTP_BASE).replace(/\/+$/, "");
-  const res = await fetch(`${base}/v1/health`, { method: "GET" });
+  // Without a key the service only reports whether it is ready (no version/model).
+  const apiKey = (settings.httpApiKey || "").trim();
+  const headers = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
+  const res = await fetch(`${base}/v1/health`, { method: "GET", headers });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }

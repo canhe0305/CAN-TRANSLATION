@@ -3,6 +3,11 @@
 //! Designed to be statically linked into each independent CAN desktop app
 //! (`CAN PDF`, `CAN Word`, `CAN Translate`) so any two installed apps automatically
 //! discover and call each other with zero external hub/runtime dependencies.
+//!
+//! This crate is the single source of truth for `AppManifest`, `RuntimeLease`
+//! and `DataPolicy`. CAN HUB's `can-contracts` re-exports them via a path
+//! dependency. Keep it dependency-light (serde / serde_json only) and make
+//! every new field optional.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -41,6 +46,18 @@ pub struct AppManifest {
     pub updated_at_ms: u64,
 }
 
+/// Data egress policy a provider advertises in its runtime lease.
+///
+/// Shared with CAN HUB (`can-contracts` re-exports this type).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum DataPolicy {
+    #[default]
+    NoExternalEgress,
+    LocalOnly,
+    ExternalAuthorized,
+}
+
 /// Active local loopback runtime lease written to `~/.can/runtime/<id>.json` (0600 on Unix).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RuntimeLease {
@@ -58,6 +75,14 @@ pub struct RuntimeLease {
     pub capabilities: Vec<String>,
     #[serde(default)]
     pub started_at_ms: u64,
+    /// Optional fields added for CAN HUB routing; omitted from JSON when unset
+    /// so older readers see the same lease file as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_policy: Option<DataPolicy>,
 }
 
 impl RuntimeLease {
@@ -79,13 +104,87 @@ pub struct SuiteConfig {
     pub theme: Option<String>,
 }
 
+/// Machine-readable error codes shared by CLI `--json`, MCP and the CAN HUB node API.
+///
+/// See `CAN-HUB/docs/series/CAPABILITIES.md` §3. Codes may be added, never renamed.
+/// Unknown codes from newer peers deserialize as `InternalError`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    Unauthorized,
+    PolicyDenied,
+    ServiceOffline,
+    ModelUnavailable,
+    CapacityExceeded,
+    DeadlineExceeded,
+    InvalidRequest,
+    Conflict,
+    #[serde(other)]
+    InternalError,
+}
+
+impl ErrorCode {
+    /// Whether retrying the same request later can succeed.
+    pub fn default_retryable(self) -> bool {
+        matches!(
+            self,
+            Self::ServiceOffline | Self::CapacityExceeded | Self::DeadlineExceeded
+        )
+    }
+
+    /// Process exit code for CLI tools.
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Self::InternalError => 1,
+            Self::InvalidRequest => 2,
+            Self::Conflict => 3,
+            Self::Unauthorized | Self::PolicyDenied => 4,
+            Self::ServiceOffline
+            | Self::ModelUnavailable
+            | Self::CapacityExceeded
+            | Self::DeadlineExceeded => 5,
+        }
+    }
+}
+
+/// Structured error: programs branch on `code`, people read `message`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CanError {
+    pub code: ErrorCode,
+    pub message: String,
+    pub retryable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
+}
+
+impl CanError {
+    pub fn new(code: ErrorCode, message: impl Into<String>, retryable: bool) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            retryable,
+            details: None,
+        }
+    }
+
+    /// Build an error using the code's default `retryable` value.
+    pub fn from_code(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::new(code, message, code.default_retryable())
+    }
+}
+
 /// Unified JSON envelope for both CLI `--json` and local HTTP endpoints across CAN apps.
+///
+/// `error` stays a plain string for existing scripts; `error_detail` carries the
+/// structured form and is omitted when absent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CanEnvelope<T> {
     pub ok: bool,
     pub command: String,
     pub data: Option<T>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<CanError>,
 }
 
 impl<T> CanEnvelope<T> {
@@ -95,16 +194,121 @@ impl<T> CanEnvelope<T> {
             command: command.into(),
             data: Some(data),
             error: None,
+            error_detail: None,
         }
     }
 
+    /// Legacy string-only error. Prefer [`CanEnvelope::fail`] in new code.
     pub fn err(command: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             ok: false,
             command: command.into(),
             data: None,
             error: Some(message.into()),
+            error_detail: None,
         }
+    }
+
+    /// Error with both the legacy string and the structured detail filled in.
+    pub fn fail(command: impl Into<String>, error: CanError) -> Self {
+        Self {
+            ok: false,
+            command: command.into(),
+            data: None,
+            error: Some(error.message.clone()),
+            error_detail: Some(error),
+        }
+    }
+}
+
+/// Chrome / Dia extension ID of the official CAN TRANSLATE browser extension.
+pub const CAN_TRANSLATE_EXTENSION_ID: &str = "hodhmahfbnkcfhiiacbdkpbhoodpjicd";
+
+/// Whether a browser `Origin` may read responses from a local CAN service.
+///
+/// Allowed: CAN Tauri WebViews, the official browser extension, and pages served
+/// from loopback. Everything else gets no CORS headers, so ordinary websites cannot
+/// read local responses even if they guess the port.
+pub fn is_allowed_cors_origin(origin: &str) -> bool {
+    let origin = origin.trim().trim_end_matches('/');
+    if matches!(
+        origin,
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    ) {
+        return true;
+    }
+    if let Some(id) = origin.strip_prefix("chrome-extension://") {
+        return id == CAN_TRANSLATE_EXTENSION_ID;
+    }
+    for scheme in ["http://", "https://"] {
+        if let Some(rest) = origin.strip_prefix(scheme) {
+            let host = split_host_port(rest);
+            return matches!(host, "localhost" | "127.0.0.1" | "::1");
+        }
+    }
+    false
+}
+
+/// CORS response header lines (each ending in CRLF) for a request `Origin`.
+/// Returns an empty string when the origin is absent or not allowed.
+pub fn cors_response_headers(origin: Option<&str>) -> String {
+    match origin {
+        Some(o) if is_allowed_cors_origin(o) => format!(
+            "Access-Control-Allow-Origin: {}\r\n\
+             Vary: Origin\r\n\
+             Access-Control-Allow-Headers: Authorization, Content-Type, X-API-Key\r\n\
+             Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n",
+            o.trim()
+        ),
+        _ => String::new(),
+    }
+}
+
+/// DNS-rebinding guard: whether an HTTP `Host` header is acceptable for a local
+/// CAN service. Allows IP literals, `localhost`, Tailscale names (`*.ts.net`) and
+/// single-label MagicDNS names; rejects other domain names.
+pub fn is_allowed_host_header(host: &str) -> bool {
+    let host = split_host_port(host.trim()).to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".ts.net")
+        || !host.contains('.')
+}
+
+/// Whether a bind address listens on every interface (`0.0.0.0` / `::`).
+pub fn is_wildcard_bind(host: &str) -> bool {
+    matches!(host.trim(), "0.0.0.0" | "::" | "[::]")
+}
+
+fn split_host_port(authority: &str) -> &str {
+    let authority = authority.split('/').next().unwrap_or("");
+    if let Some(rest) = authority.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or("");
+    }
+    match authority.rsplit_once(':') {
+        Some((h, port)) if port.chars().all(|c| c.is_ascii_digit()) && !h.contains(':') => h,
+        _ => authority,
+    }
+}
+
+/// Map a capability name (including legacy aliases) to its canonical ID.
+///
+/// See `CAN-HUB/docs/series/CAPABILITIES.md` §2. Unknown names pass through unchanged.
+pub fn canonical_capability(name: &str) -> &str {
+    match name {
+        "translate" | "text-translate" => "translate.text",
+        "translate_stream" => "translate.text_stream",
+        "detect" | "language-detect" => "translate.detect_language",
+        "openai_compat" => "translate.chat_completions",
+        "screenshot-ocr-translate" => "translate.screenshot",
+        "live-audio-simultaneous-interpret" => "translate.live_audio",
+        other => other,
     }
 }
 
@@ -156,6 +360,22 @@ pub struct HealthApiResponse {
     pub provider: String,
     pub model: String,
     pub capabilities: Vec<String>,
+}
+
+impl HealthApiResponse {
+    /// Payload for unauthenticated health checks: only `id`, `protocol` and `ready`.
+    /// Version, provider, model and capabilities require a valid token.
+    pub fn minimal(id: impl Into<String>, ready: bool) -> Self {
+        Self {
+            id: id.into(),
+            version: String::new(),
+            protocol: PROTOCOL_VERSION,
+            ready,
+            provider: String::new(),
+            model: String::new(),
+            capabilities: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -465,6 +685,90 @@ mod tests {
     use super::*;
 
     #[test]
+    fn envelope_error_detail_is_optional_and_compatible() {
+        let legacy: CanEnvelope<serde_json::Value> =
+            serde_json::from_str(r#"{"ok":false,"command":"merge","data":null,"error":"exists"}"#)
+                .expect("parse legacy envelope");
+        assert!(legacy.error_detail.is_none());
+        let json = serde_json::to_value(CanEnvelope::<()>::err("merge", "exists")).unwrap();
+        assert!(json.get("error_detail").is_none());
+
+        let env =
+            CanEnvelope::<()>::fail("merge", CanError::from_code(ErrorCode::Conflict, "exists"));
+        let json = serde_json::to_value(&env).unwrap();
+        assert_eq!(json["error"], "exists");
+        assert_eq!(json["error_detail"]["code"], "CONFLICT");
+        assert_eq!(json["error_detail"]["retryable"], false);
+        assert_eq!(ErrorCode::Conflict.exit_code(), 3);
+    }
+
+    #[test]
+    fn unknown_error_code_falls_back_to_internal() {
+        let code: ErrorCode = serde_json::from_str(r#""SOMETHING_NEW""#).expect("parse");
+        assert_eq!(code, ErrorCode::InternalError);
+        assert!(ErrorCode::ServiceOffline.default_retryable());
+    }
+
+    #[test]
+    fn cors_allowlist() {
+        assert!(is_allowed_cors_origin("tauri://localhost"));
+        assert!(is_allowed_cors_origin("http://tauri.localhost"));
+        assert!(is_allowed_cors_origin("http://127.0.0.1:5173"));
+        assert!(is_allowed_cors_origin("http://localhost"));
+        assert!(is_allowed_cors_origin(&format!("chrome-extension://{CAN_TRANSLATE_EXTENSION_ID}")));
+        assert!(!is_allowed_cors_origin("chrome-extension://someotherextension"));
+        assert!(!is_allowed_cors_origin("https://evil.example"));
+        assert!(!is_allowed_cors_origin("http://localhost.evil.example"));
+        assert!(!is_allowed_cors_origin("null"));
+        assert!(cors_response_headers(Some("https://evil.example")).is_empty());
+        assert!(cors_response_headers(None).is_empty());
+        assert!(cors_response_headers(Some("tauri://localhost"))
+            .starts_with("Access-Control-Allow-Origin: tauri://localhost\r\n"));
+    }
+
+    #[test]
+    fn host_header_guard() {
+        for ok in ["127.0.0.1:17890", "localhost", "[::1]:17890", "100.101.102.103:17890",
+                   "win-4080.tail1234.ts.net", "win-4080"] {
+            assert!(is_allowed_host_header(ok), "{ok}");
+        }
+        for bad in ["evil.example", "evil.example:17890", "127.0.0.1.evil.example", ""] {
+            assert!(!is_allowed_host_header(bad), "{bad}");
+        }
+        assert!(is_wildcard_bind("0.0.0.0") && is_wildcard_bind("::") && !is_wildcard_bind("100.64.0.1"));
+    }
+
+    #[test]
+    fn capability_aliases_resolve() {
+        assert_eq!(canonical_capability("translate"), "translate.text");
+        assert_eq!(canonical_capability("text-translate"), "translate.text");
+        assert_eq!(canonical_capability("translate.text"), "translate.text");
+        assert_eq!(canonical_capability("detect"), "translate.detect_language");
+        assert_eq!(canonical_capability("pdf.ocr"), "pdf.ocr");
+    }
+
+    #[test]
+    fn legacy_lease_json_stays_compatible() {
+        let legacy = r#"{"protocol":1,"id":"can-translate","pid":42,"host":"127.0.0.1",
+            "port":17890,"token":"t","ready":true,"capabilities":["translate"],"started_at_ms":1}"#;
+        let lease: RuntimeLease = serde_json::from_str(legacy).expect("parse legacy lease");
+        assert_eq!(lease.max_concurrency, None);
+        assert!(lease.models.is_empty());
+        assert_eq!(lease.data_policy, None);
+
+        let json = serde_json::to_value(&lease).expect("serialize");
+        for key in ["max_concurrency", "models", "data_policy"] {
+            assert!(json.get(key).is_none(), "unset {key} must not be written");
+        }
+
+        let hub = r#"{"id":"x","pid":1,"port":1,"token":"t","max_concurrency":1,
+            "models":["gemma"],"data_policy":"no-external-egress"}"#;
+        let lease: RuntimeLease = serde_json::from_str(hub).expect("parse hub lease");
+        assert_eq!(lease.max_concurrency, Some(1));
+        assert_eq!(lease.data_policy, Some(DataPolicy::NoExternalEgress));
+    }
+
+    #[test]
     fn register_and_read_runtime_lease_roundtrip() {
         let tmp = std::env::temp_dir().join(format!("can_protocol_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
@@ -480,6 +784,9 @@ mod tests {
             ready: true,
             capabilities: vec!["translate".to_string()],
             started_at_ms: now_ms(),
+            max_concurrency: None,
+            models: Vec::new(),
+            data_policy: None,
         };
         write_runtime_lease(&lease).expect("write lease");
         let loaded = read_runtime_lease(APP_ID_TRANSLATE).expect("read lease");

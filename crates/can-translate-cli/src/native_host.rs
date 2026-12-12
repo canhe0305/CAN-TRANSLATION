@@ -71,6 +71,7 @@ async fn probe_health(client: &reqwest::Client, lease: &RuntimeLease) -> Option<
     let url = format!("{}/v1/health", lease.base_url());
     let resp = client
         .get(url)
+        .bearer_auth(&lease.token)
         .timeout(Duration::from_secs(2))
         .send()
         .await

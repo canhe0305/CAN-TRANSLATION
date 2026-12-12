@@ -1,5 +1,5 @@
 use can_protocol::{
-    now_ms, CanEnvelope, CapabilitiesApiResponse, DetectApiRequest, DetectApiResponse,
+    cors_response_headers, is_allowed_host_header, is_wildcard_bind, now_ms, CanEnvelope, CapabilitiesApiResponse, DetectApiRequest, DetectApiResponse,
     HealthApiResponse, TranslateApiRequest, TranslateApiResponse, APP_ID_TRANSLATE,
     PROTOCOL_VERSION,
 };
@@ -29,6 +29,13 @@ pub async fn run_http_server(
     service: Arc<DefaultTranslationService>,
     opts: ServeOptions,
 ) -> Result<(), String> {
+    if is_wildcard_bind(&opts.host) {
+        return Err(format!(
+            "出于安全考虑不再支持绑定 {}（会暴露到局域网）。请保持默认 127.0.0.1 并用 \
+             `tailscale serve --bg http://127.0.0.1:{}` 提供跨设备访问，或显式绑定 Tailscale IP（100.x.y.z）。",
+            opts.host, opts.port
+        ));
+    }
     let addr = format!("{}:{}", opts.host, opts.port);
     let listener = TcpListener::bind(&addr)
         .await
@@ -143,6 +150,7 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttpRequest> 
 
 async fn write_json_response<T: serde::Serialize>(
     stream: &mut TcpStream,
+    cors: &str,
     status: u16,
     reason: &str,
     payload: &T,
@@ -152,9 +160,7 @@ async fn write_json_response<T: serde::Serialize>(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: application/json; charset=utf-8\r\n\
          Content-Length: {}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Headers: Authorization, Content-Type, X-API-Key\r\n\
-         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+         {cors}\
          Connection: close\r\n\r\n",
         body.len()
     );
@@ -256,18 +262,35 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
         return Ok(());
     };
 
+    let cors = cors_response_headers(req.headers.get("origin").map(String::as_str));
+
+    // DNS rebinding guard: refuse requests addressed to foreign domain names.
+    if let Some(host) = req.headers.get("host") {
+        if !is_allowed_host_header(host) {
+            let err = serde_json::json!({ "ok": false, "error": "Host not allowed" });
+            return write_json_response(&mut stream, &cors, 403, "Forbidden", &err).await;
+        }
+    }
+
     if req.method.eq_ignore_ascii_case("OPTIONS") {
-        let resp = "HTTP/1.1 204 No Content\r\n\
-                    Access-Control-Allow-Origin: *\r\n\
-                    Access-Control-Allow-Headers: Authorization, Content-Type, X-API-Key\r\n\
-                    Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-                    Content-Length: 0\r\n\
-                    Connection: close\r\n\r\n";
+        let resp = format!(
+            "HTTP/1.1 204 No Content\r\n\
+             {cors}\
+             Content-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        );
         stream.write_all(resp.as_bytes()).await?;
         return stream.flush().await;
     }
 
+    let authorized = check_auth(&req.headers, &state.api_key);
+
     if req.method == "GET" && (req.path == "/v1/health" || req.path == "/health") {
+        // Unauthenticated callers only learn that the service is up and ready.
+        if !authorized {
+            let env = CanEnvelope::ok("health", HealthApiResponse::minimal(APP_ID_TRANSLATE, true));
+            return write_json_response(&mut stream, &cors, 200, "OK", &env).await;
+        }
         let env = CanEnvelope::ok(
             "health",
             HealthApiResponse {
@@ -286,7 +309,18 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
                 ],
             },
         );
-        return write_json_response(&mut stream, 200, "OK", &env).await;
+        return write_json_response(&mut stream, &cors, 200, "OK", &env).await;
+    }
+
+    if !authorized {
+        let err = serde_json::json!({
+            "ok": false,
+            "error": {
+                "message": "Missing or invalid Bearer token",
+                "type": "authentication_error"
+            }
+        });
+        return write_json_response(&mut stream, &cors, 401, "Unauthorized", &err).await;
     }
 
     if req.method == "GET" && req.path == "/v1/capabilities" {
@@ -316,18 +350,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
                 openai_compatible: true,
             },
         );
-        return write_json_response(&mut stream, 200, "OK", &env).await;
-    }
-
-    if !check_auth(&req.headers, &state.api_key) {
-        let err = serde_json::json!({
-            "ok": false,
-            "error": {
-                "message": "Missing or invalid Bearer token",
-                "type": "authentication_error"
-            }
-        });
-        return write_json_response(&mut stream, 401, "Unauthorized", &err).await;
+        return write_json_response(&mut stream, &cors, 200, "OK", &env).await;
     }
 
     match (req.method.as_str(), req.path.as_str()) {
@@ -355,7 +378,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
                 "object": "list",
                 "data": models
             });
-            write_json_response(&mut stream, 200, "OK", &payload).await
+            write_json_response(&mut stream, &cors, 200, "OK", &payload).await
         }
         ("POST", "/v1/detect") => {
             let parsed: Result<DetectApiRequest, _> = serde_json::from_slice(&req.body);
@@ -368,12 +391,12 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
                             language: language_to_bcp47(&outcome.language),
                         },
                     );
-                    write_json_response(&mut stream, 200, "OK", &env).await
+                    write_json_response(&mut stream, &cors, 200, "OK", &env).await
                 }
                 Err(e) => {
                     let env: CanEnvelope<()> =
                         CanEnvelope::err("detect", format!("invalid json body: {e}"));
-                    write_json_response(&mut stream, 400, "Bad Request", &env).await
+                    write_json_response(&mut stream, &cors, 400, "Bad Request", &env).await
                 }
             }
         }
@@ -384,7 +407,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
                 Err(e) => {
                     let env: CanEnvelope<()> =
                         CanEnvelope::err("translate", format!("invalid json body: {e}"));
-                    return write_json_response(&mut stream, 400, "Bad Request", &env).await;
+                    return write_json_response(&mut stream, &cors, 400, "Bad Request", &env).await;
                 }
             };
             let target_lang_code = body.target_language.clone();
@@ -419,14 +442,14 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
                             duration_ms: res.duration_ms,
                         },
                     );
-                    write_json_response(&mut stream, 200, "OK", &env).await
+                    write_json_response(&mut stream, &cors, 200, "OK", &env).await
                 }
                 Err(err) => {
                     let env: CanEnvelope<()> = CanEnvelope::err(
                         "translate",
                         format!("{} ({})", err.message, err.suggestion),
                     );
-                    write_json_response(&mut stream, 500, "Internal Server Error", &env).await
+                    write_json_response(&mut stream, &cors, 500, "Internal Server Error", &env).await
                 }
             }
         }
@@ -437,7 +460,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
                 Err(e) => {
                     let env: CanEnvelope<()> =
                         CanEnvelope::err("translate_stream", format!("invalid json body: {e}"));
-                    return write_json_response(&mut stream, 400, "Bad Request", &env).await;
+                    return write_json_response(&mut stream, &cors, 400, "Bad Request", &env).await;
                 }
             };
             let target_lang_code = body.target_language.clone();
@@ -463,15 +486,17 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
                         "translate_stream",
                         format!("{} ({})", err.message, err.suggestion),
                     );
-                    return write_json_response(&mut stream, 500, "Internal Server Error", &env)
+                    return write_json_response(&mut stream, &cors, 500, "Internal Server Error", &env)
                         .await;
                 }
             };
-            let sse_head = "HTTP/1.1 200 OK\r\n\
-                            Content-Type: text/event-stream; charset=utf-8\r\n\
-                            Cache-Control: no-cache\r\n\
-                            Access-Control-Allow-Origin: *\r\n\
-                            Connection: close\r\n\r\n";
+            let sse_head = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: text/event-stream; charset=utf-8\r\n\
+                 Cache-Control: no-cache\r\n\
+                 {cors}\
+                 Connection: close\r\n\r\n"
+            );
             stream.write_all(sse_head.as_bytes()).await?;
             stream.flush().await?;
 
@@ -521,7 +546,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
                     let err = serde_json::json!({
                         "error": { "message": format!("Invalid JSON body: {e}"), "type": "invalid_request_error" }
                     });
-                    return write_json_response(&mut stream, 400, "Bad Request", &err).await;
+                    return write_json_response(&mut stream, &cors, 400, "Bad Request", &err).await;
                 }
             };
             let mut system_parts = Vec::new();
@@ -541,7 +566,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
                 let err = serde_json::json!({
                     "error": { "message": "No user message content provided", "type": "invalid_request_error" }
                 });
-                return write_json_response(&mut stream, 400, "Bad Request", &err).await;
+                return write_json_response(&mut stream, &cors, 400, "Bad Request", &err).await;
             }
             let system_joined = system_parts.join("\n");
             let target_lang = infer_target_language_from_prompt(&system_joined, &user_text);
@@ -582,19 +607,19 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
                         }],
                         "usage": { "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0 }
                     });
-                    write_json_response(&mut stream, 200, "OK", &payload).await
+                    write_json_response(&mut stream, &cors, 200, "OK", &payload).await
                 }
                 Err(err) => {
                     let payload = serde_json::json!({
                         "error": { "message": format!("{} ({})", err.message, err.suggestion), "type": "server_error" }
                     });
-                    write_json_response(&mut stream, 500, "Internal Server Error", &payload).await
+                    write_json_response(&mut stream, &cors, 500, "Internal Server Error", &payload).await
                 }
             }
         }
         _ => {
             let env: CanEnvelope<()> = CanEnvelope::err("not_found", "unknown endpoint");
-            write_json_response(&mut stream, 404, "Not Found", &env).await
+            write_json_response(&mut stream, &cors, 404, "Not Found", &env).await
         }
     }
 }
