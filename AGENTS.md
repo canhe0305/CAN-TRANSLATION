@@ -34,8 +34,9 @@ cantranslate --json --models-dir <dir> detect
 # Direct text translation
 cantranslate --json --models-dir <dir> translate --to zh-CN --mode technical "Zero-copy IPC pipeline"
 
-# Pipe from CAN PDF via stdin (CAN Word has no `canword text` yet — planned)
+# Pipe from CAN PDF or CAN WORD via stdin
 canpdf text paper.pdf --pages 1-2 | cantranslate --models-dir <dir> translate --to zh-CN --mode academic
+canword text document.docx | cantranslate --models-dir <dir> translate --to en --mode natural
 ```
 Supported `--mode` values: `faithful` (default), `natural`, `academic`, `technical`, `literal`.
 
