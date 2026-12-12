@@ -71,9 +71,20 @@ impl RemoteCanProvider {
             };
         }
         ProviderError::NetworkUnavailable {
-            detail: err.to_string(),
+            detail: format_reqwest_error(&err),
         }
     }
+}
+
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    use std::error::Error as _;
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        parts.push(src.to_string());
+        cur = src.source();
+    }
+    parts.join(" -> ")
 }
 
 fn normalize_base_url(raw: &str) -> String {
@@ -150,7 +161,7 @@ impl TranslationProvider for RemoteCanProvider {
         }
 
         let url = self.endpoint("/v1/health");
-        let mut req = self.client.get(&url).timeout(Duration::from_secs(6));
+        let mut req = self.client.get(&url).timeout(Duration::from_secs(12));
         if !self.config.api_key.trim().is_empty() {
             req = req.bearer_auth(self.config.api_key.trim());
         }
@@ -198,7 +209,7 @@ impl TranslationProvider for RemoteCanProvider {
                 endpoint: self.config.base_url.clone(),
                 reachable: false,
                 version: None,
-                detail: Some(err.to_string()),
+                detail: Some(format_reqwest_error(&err)),
             }),
         }
     }
