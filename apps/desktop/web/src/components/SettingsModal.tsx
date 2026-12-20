@@ -131,7 +131,7 @@ export function SettingsModal({
   const [remoteFeedback, setRemoteFeedback] = useState("");
   const [tailscalePeers, setTailscalePeers] = useState<TailscalePeer[]>([]);
   const [canHub, setCanHub] = useState<CanHubStatus | null>(null);
-  const [canHubModel, setCanHubModel] = useState("can-hub-auto");
+  const [canHubModel, setCanHubModel] = useState("can-relate-auto");
   const [canHubBusy, setCanHubBusy] = useState(false);
   const [canHubFeedback, setCanHubFeedback] = useState("");
 
@@ -669,10 +669,10 @@ export function SettingsModal({
                     <div className="cans-card" style={{ gap: 6 }}>
                       <div style={{ fontSize: 12 }}>
                         <strong>{s.providers.currentInUse}</strong>
-                        {settings?.default_provider === "can_hub"
+                        {settings?.default_provider === "can_relate" || settings?.default_provider === "can_hub"
                           ? uiLang === "en"
-                            ? `CAN HUB Gateway (${settings.default_model === "can-hub-auto" ? "Auto Route" : settings.default_model})`
-                            : `CAN HUB 网关 (${settings.default_model === "can-hub-auto" ? "自动路由" : settings.default_model})`
+                            ? `CAN RELATE Gateway (${settings.default_model === "can-relate-auto" || settings.default_model === "can-hub-auto" ? "Auto Route" : settings.default_model})`
+                            : `CAN RELATE 网关 (${settings.default_model === "can-relate-auto" || settings.default_model === "can-hub-auto" ? "自动路由" : settings.default_model})`
                           : currentCloud
                             ? `${localizeCloudProviderName(currentCloud.id, currentCloud.name, uiLang)} (${currentCloud.model})`
                             : s.providers.localEngineSummary(
@@ -735,7 +735,7 @@ export function SettingsModal({
                               }}
                             />
                             <strong>
-                              {uiLang === "en" ? "CAN HUB Gateway API" : "CAN HUB 网关 API"}
+                              {uiLang === "en" ? "CAN RELATE Gateway API" : "CAN RELATE 网关 API"}
                             </strong>
                             <span style={{ fontSize: 11, color: "var(--p-cans-muted)" }}>
                               {uiLang === "en"
@@ -746,8 +746,8 @@ export function SettingsModal({
                           <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
                             {canHub?.detail ||
                               (uiLang === "en"
-                                ? "Detecting local CAN HUB..."
-                                : "正在检测本机 CAN HUB...")}
+                                ? "Detecting local CAN RELATE..."
+                                : "正在检测本机 CAN RELATE...")}
                           </div>
                         </div>
 
@@ -761,7 +761,7 @@ export function SettingsModal({
                             >
                               {canHub.models.map((m) => (
                                 <option key={m.id} value={m.id}>
-                                  {m.id === "can-hub-auto"
+                                  {m.id === "can-relate-auto" || m.id === "can-hub-auto"
                                     ? uiLang === "en"
                                       ? "Auto Route"
                                       : "自动路由"
@@ -794,7 +794,7 @@ export function SettingsModal({
                                 try {
                                   const st = await activateCanHubProvider(canHubModel);
                                   setCanHub(st);
-                                  setDefaultProvider("can_hub");
+                                  setDefaultProvider("can_relate");
                                   setDefaultModel(st.active_model);
                                   await reloadCloudProfiles();
                                   await onRefresh();
@@ -810,7 +810,7 @@ export function SettingsModal({
                                   ? "Switching..."
                                   : "切换中..."
                                 : uiLang === "en"
-                                  ? "Use CAN HUB"
+                                  ? "Use CAN RELATE"
                                   : "一键启用"}
                             </button>
                           ) : (
@@ -1277,8 +1277,8 @@ export function SettingsModal({
                   </summary>
                   <div style={{ fontSize: 12, color: "var(--p-cans-muted)", marginTop: 8 }}>
                     {uiLang === "en"
-                      ? "Optionally connect to another personal device running CAN Translate Service Mode or CAN HUB over Tailscale (stays private, not a third-party cloud API)."
-                      : "可选：通过私有 Tailscale 网络调用另一台个人设备上的模型（数据不出个人设备，不属于第三方云端 API；也可直接由 CAN HUB 统一调度）。"}
+                      ? "Optionally connect to another personal device running CAN Translate Service Mode or CAN RELATE over Tailscale (stays private, not a third-party cloud API)."
+                      : "可选：通过私有 Tailscale 网络调用另一台个人设备上的模型（数据不出个人设备，不属于第三方云端 API；也可直接由 CAN RELATE 统一调度）。"}
                   </div>
                   {tailscalePeers.some((p) => p.online) && (
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>

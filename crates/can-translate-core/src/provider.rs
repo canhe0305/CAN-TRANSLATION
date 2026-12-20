@@ -36,7 +36,13 @@ impl ProviderRegistry {
     }
 
     pub fn get(&self, provider_id: &str) -> Option<Arc<dyn TranslationProvider>> {
-        self.providers.get(provider_id).cloned()
+        if let Some(provider) = self.providers.get(provider_id) {
+            return Some(provider.clone());
+        }
+        if provider_id == "can_hub" {
+            return self.providers.get("can_relate").cloned();
+        }
+        None
     }
 
     pub fn list_ids(&self) -> Vec<String> {

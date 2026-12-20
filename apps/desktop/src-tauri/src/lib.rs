@@ -181,7 +181,14 @@ pub struct CloudTestResult {
     pub detail: String,
 }
 
-fn builtin_cloud_profiles() -> Vec<(&'static str, &'static str, &'static str, &'static str, &'static str, &'static [&'static str])> {
+fn builtin_cloud_profiles() -> Vec<(
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+)> {
     vec![
         (
             "glm",
@@ -221,7 +228,11 @@ fn builtin_cloud_profiles() -> Vec<(&'static str, &'static str, &'static str, &'
             "openai",
             "https://openrouter.ai/api/v1",
             "openai/gpt-4o-mini",
-            &["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet", "google/gemini-2.5-flash"],
+            &[
+                "openai/gpt-4o-mini",
+                "anthropic/claude-3.5-sonnet",
+                "google/gemini-2.5-flash",
+            ],
         ),
         (
             "anthropic",
@@ -260,10 +271,48 @@ struct AppState {
     translation_cache: Arc<Mutex<HashMap<String, can_translate_core::TranslationResult>>>,
 }
 
+fn normalize_relate_provider(provider: String) -> String {
+    if provider == "can_hub" {
+        CAN_HUB_PROVIDER_ID.to_string()
+    } else {
+        provider
+    }
+}
+
+fn normalize_relate_model(model: String) -> String {
+    if model == "can-hub-auto" {
+        CAN_HUB_AUTO_MODEL.to_string()
+    } else {
+        model
+    }
+}
+
+fn migrate_relate_gateway_settings(storage: &LocalStorage) {
+    if storage
+        .get_setting("general.default_provider")
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("can_hub")
+    {
+        let _ = storage.set_setting("general.default_provider", CAN_HUB_PROVIDER_ID);
+    }
+    if storage
+        .get_setting("general.default_model")
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("can-hub-auto")
+    {
+        let _ = storage.set_setting("general.default_model", CAN_HUB_AUTO_MODEL);
+    }
+}
+
 impl AppState {
     fn new(app_data_dir: PathBuf) -> Result<Self, String> {
         let db_path = app_data_dir.join("can-translate.db");
         let storage = LocalStorage::open(&db_path)?;
+        migrate_relate_gateway_settings(&storage);
         let creds = OsCredentialStore;
 
         let default_models_dir = app_data_dir.join("models");
@@ -363,7 +412,12 @@ impl AppState {
                     }
                 })
                 .unwrap_or_else(|| def_model.to_string());
-            let key = self.creds.get_api_key(id).ok().flatten().unwrap_or_default();
+            let key = self
+                .creds
+                .get_api_key(id)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
 
             if protocol == "anthropic" {
                 if let Ok(an) = AnthropicProvider::new(AnthropicConfig {
@@ -426,18 +480,20 @@ impl AppState {
     }
 
     fn build_service(&self) -> Arc<DefaultTranslationService> {
-        let default_provider = self
-            .storage
-            .get_setting("general.default_provider")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string());
-        let default_model = self
-            .storage
-            .get_setting("general.default_model")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string());
+        let default_provider = normalize_relate_provider(
+            self.storage
+                .get_setting("general.default_provider")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string()),
+        );
+        let default_model = normalize_relate_model(
+            self.storage
+                .get_setting("general.default_model")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string()),
+        );
 
         Arc::new(DefaultTranslationService::new(
             self.current_registry(),
@@ -591,8 +647,11 @@ fn build_tray_menu(app: &tauri::AppHandle, ui_lang: &str) -> Result<Menu<tauri::
     let item_quit = MenuItem::with_id(app, "tray_quit", quit_label, true, None::<&str>)
         .map_err(|e| e.to_string())?;
 
-    Menu::with_items(app, &[&item_quick, &item_snip, &item_main, &item_sub, &item_quit])
-        .map_err(|e| e.to_string())
+    Menu::with_items(
+        app,
+        &[&item_quick, &item_snip, &item_main, &item_sub, &item_quit],
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn tray_tooltip_for(ui_lang: &str) -> &'static str {
@@ -717,7 +776,9 @@ fn replace_selection_text(app: tauri::AppHandle, text: String) -> Result<(), Str
 }
 
 #[tauri::command]
-async fn get_device_and_providers(state: State<'_, AppState>) -> Result<DeviceAndProviders, String> {
+async fn get_device_and_providers(
+    state: State<'_, AppState>,
+) -> Result<DeviceAndProviders, String> {
     let device = detect_device_capabilities(&state.models_dir);
     let mut providers = Vec::new();
 
@@ -737,7 +798,8 @@ async fn get_device_and_providers(state: State<'_, AppState>) -> Result<DeviceAn
         endpoint: ollama_url.clone(),
         ..OllamaConfig::default()
     }) {
-        match tokio::time::timeout(std::time::Duration::from_millis(250), ol.check_connection()).await
+        match tokio::time::timeout(std::time::Duration::from_millis(250), ol.check_connection())
+            .await
         {
             Ok(Ok(st)) => st,
             _ => ConnectionStatus {
@@ -911,9 +973,7 @@ async fn verify_and_save_cloud_provider(
     } else {
         let mut cfg = OpenAiConfig::new(id.clone(), url.clone(), effective_key.clone());
         cfg.default_model = Some(model.clone());
-        Box::new(
-            OpenAiCompatibleProvider::new(cfg).map_err(|e| TranslationError::from(e).message)?,
-        )
+        Box::new(OpenAiCompatibleProvider::new(cfg).map_err(|e| TranslationError::from(e).message)?)
     };
 
     let started = std::time::Instant::now();
@@ -1246,14 +1306,18 @@ fn get_settings_snapshot(state: State<'_, AppState>) -> Result<AppSettingsSnapsh
             }
         });
     Ok(AppSettingsSnapshot {
-        default_provider: state
-            .storage
-            .get_setting("general.default_provider")?
-            .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string()),
-        default_model: state
-            .storage
-            .get_setting("general.default_model")?
-            .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string()),
+        default_provider: normalize_relate_provider(
+            state
+                .storage
+                .get_setting("general.default_provider")?
+                .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string()),
+        ),
+        default_model: normalize_relate_model(
+            state
+                .storage
+                .get_setting("general.default_model")?
+                .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string()),
+        ),
         default_mode: state
             .storage
             .get_setting("general.default_mode")?
@@ -1265,16 +1329,8 @@ fn get_settings_snapshot(state: State<'_, AppState>) -> Result<AppSettingsSnapsh
             .storage
             .get_setting("shortcuts.quick_translate")?
             .unwrap_or_else(|| DEFAULT_SHORTCUT.to_string()),
-        shortcut_registered: state
-            .shortcut_status
-            .lock()
-            .map(|g| g.0)
-            .unwrap_or(false),
-        shortcut_error: state
-            .shortcut_status
-            .lock()
-            .ok()
-            .and_then(|g| g.1.clone()),
+        shortcut_registered: state.shortcut_status.lock().map(|g| g.0).unwrap_or(false),
+        shortcut_error: state.shortcut_status.lock().ok().and_then(|g| g.1.clone()),
         cli_path: resolve_cli_path(),
         history_enabled: state.storage.is_history_enabled(),
         ollama_url: state
@@ -1345,7 +1401,10 @@ fn spawn_litert_warmup(
         *g = warming.clone();
     }
     let _ = app.emit("litert:warmup", warming);
-    let _ = app.emit("litert:audio-warmup", serde_json::json!({ "status": "warming" }));
+    let _ = app.emit(
+        "litert:audio-warmup",
+        serde_json::json!({ "status": "warming" }),
+    );
 
     tauri::async_runtime::spawn(async move {
         let next = match litert.warmup(&model_id).await {
@@ -1500,7 +1559,10 @@ fn get_audio_warmup_ready(state: State<'_, AppState>) -> bool {
 }
 
 #[tauri::command]
-async fn open_subtitle_window(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+async fn open_subtitle_window(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let win = ensure_subtitle_window(&app)?;
     let _ = win.unminimize();
     let _ = win.set_always_on_top(true);
@@ -1518,7 +1580,10 @@ async fn open_subtitle_window(app: tauri::AppHandle, state: State<'_, AppState>)
         let litert = Arc::clone(&state.litert);
         let audio_warmed = Arc::clone(&state.audio_warmed);
         let app_clone = app.clone();
-        let _ = app.emit("litert:audio-warmup", serde_json::json!({ "status": "warming" }));
+        let _ = app.emit(
+            "litert:audio-warmup",
+            serde_json::json!({ "status": "warming" }),
+        );
         tauri::async_runtime::spawn(async move {
             match litert.warmup_audio(&model_id).await {
                 Ok(ams) => {
@@ -1550,7 +1615,10 @@ fn get_last_screenshot_png(state: State<'_, AppState>) -> Option<String> {
 }
 
 #[tauri::command]
-async fn start_screenshot_snip(app: tauri::AppHandle, _state: State<'_, AppState>) -> Result<(), String> {
+async fn start_screenshot_snip(
+    app: tauri::AppHandle,
+    _state: State<'_, AppState>,
+) -> Result<(), String> {
     run_screenshot_snip_flow(app).await
 }
 
@@ -1590,9 +1658,10 @@ async fn complete_screenshot_snip(
         .ok_or_else(|| "未找到截屏缓存，请重新截屏".to_string())?;
 
     let cropped = raw.crop_normalized(x0, y0, x1, y1)?;
-    let ocr_boxes = tokio::task::spawn_blocking(move || screen_ocr::ocr_bgra_region_boxes(&cropped))
-        .await
-        .map_err(|e| format!("OCR 线程异常：{e}"))??;
+    let ocr_boxes =
+        tokio::task::spawn_blocking(move || screen_ocr::ocr_bgra_region_boxes(&cropped))
+            .await
+            .map_err(|e| format!("OCR 线程异常：{e}"))??;
 
     // Batch all OCR lines into ONE single fast translation call (preserving 1-to-1 line alignment).
     let combined = ocr_boxes
@@ -1720,18 +1789,22 @@ fn start_live_interpret(
 
     let resolved_source_lang = source_language.unwrap_or_else(|| "en".to_string());
     let show_bilingual = bilingual.unwrap_or(true);
-    let active_provider = state
-        .storage
-        .get_setting("general.default_provider")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string());
-    let active_text_model = state
-        .storage
-        .get_setting("general.default_model")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string());
+    let active_provider = normalize_relate_provider(
+        state
+            .storage
+            .get_setting("general.default_provider")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| LITERT_PROVIDER_ID.to_string()),
+    );
+    let active_text_model = normalize_relate_model(
+        state
+            .storage
+            .get_setting("general.default_model")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| DEFAULT_MODEL_ID.to_string()),
+    );
     let use_cloud_async_mt = active_provider != LITERT_PROVIDER_ID;
     let translation_service = state.build_service();
     let resolved_model = model_id
@@ -1880,8 +1953,10 @@ fn start_live_interpret(
                                                             SubtitleSegmentPayload {
                                                                 id: seg_id.clone(),
                                                                 source_text: src.clone(),
-                                                                translated_text: res.translated_text,
-                                                                duration_ms: asr_ms + res.duration_ms,
+                                                                translated_text: res
+                                                                    .translated_text,
+                                                                duration_ms: asr_ms
+                                                                    + res.duration_ms,
                                                                 timestamp: ts.clone(),
                                                             },
                                                         );
@@ -2077,7 +2152,10 @@ fn trigger_quick_translate(app: tauri::AppHandle, text: Option<String>) -> Resul
 }
 
 #[tauri::command]
-fn list_history(state: State<'_, AppState>, query: Option<String>) -> Result<Vec<HistoryRecord>, String> {
+fn list_history(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> Result<Vec<HistoryRecord>, String> {
     state.storage.list_history(query.as_deref(), 100)
 }
 
@@ -2295,7 +2373,10 @@ async fn test_remote_can_connection(
     let provider = RemoteCanProvider::new(RemoteCanConfig::new(cleaned_url.clone(), key))
         .map_err(|e| e.to_string())?;
     let started = std::time::Instant::now();
-    let status = provider.check_connection().await.map_err(|e| e.to_string())?;
+    let status = provider
+        .check_connection()
+        .await
+        .map_err(|e| e.to_string())?;
     let latency_ms = started.elapsed().as_millis() as u64;
     if !status.reachable {
         return Ok(RemoteCanTestResult {
@@ -2326,7 +2407,10 @@ async fn test_remote_can_connection(
             Ok(RemoteCanTestResult {
                 reachable: false,
                 latency_ms,
-                detail: format!("健康检查通过 ({})，但模型列表鉴权失败：{hint} ({e})", status.endpoint),
+                detail: format!(
+                    "健康检查通过 ({})，但模型列表鉴权失败：{hint} ({e})",
+                    status.endpoint
+                ),
                 models: Vec::new(),
             })
         }
@@ -2366,7 +2450,10 @@ async fn save_remote_can_config(
     })
     .map_err(|e| e.to_string())?;
 
-    let status = provider.check_connection().await.map_err(|e| e.to_string())?;
+    let status = provider
+        .check_connection()
+        .await
+        .map_err(|e| e.to_string())?;
     if !status.reachable {
         return Err(format!(
             "无法连接远程设备：{}",
@@ -2377,11 +2464,17 @@ async fn save_remote_can_config(
         return Err(format!("远程鉴权失败：{e}"));
     }
 
-    state.storage.set_setting("remote_can.base_url", &cleaned_url)?;
-    state.storage.set_setting("remote_can.model", &chosen_model)?;
+    state
+        .storage
+        .set_setting("remote_can.base_url", &cleaned_url)?;
+    state
+        .storage
+        .set_setting("remote_can.model", &chosen_model)?;
     state.storage.set_setting("remote_can.verified", "true")?;
     if !effective_key.is_empty() {
-        state.creds.set_api_key(REMOTE_CAN_PROVIDER_ID, &effective_key)?;
+        state
+            .creds
+            .set_api_key(REMOTE_CAN_PROVIDER_ID, &effective_key)?;
     }
 
     let should_activate = activate.unwrap_or(false);
@@ -2401,7 +2494,10 @@ async fn save_remote_can_config(
 #[tauri::command]
 async fn get_can_hub_status(state: tauri::State<'_, AppState>) -> Result<CanHubStatus, String> {
     let provider = CanHubProvider::new();
-    let status = provider.check_connection().await.map_err(|e| e.to_string())?;
+    let status = provider
+        .check_connection()
+        .await
+        .map_err(|e| e.to_string())?;
     let models = if status.reachable {
         provider.list_models().await.unwrap_or_default()
     } else {
@@ -2413,7 +2509,7 @@ async fn get_can_hub_status(state: tauri::State<'_, AppState>) -> Result<CanHubS
         .get_setting("general.default_provider")
         .ok()
         .flatten()
-        .map(|p| p == CAN_HUB_PROVIDER_ID)
+        .map(|p| p == CAN_HUB_PROVIDER_ID || p == "can_hub")
         .unwrap_or(false);
     let active_model = state
         .storage
@@ -2421,6 +2517,7 @@ async fn get_can_hub_status(state: tauri::State<'_, AppState>) -> Result<CanHubS
         .ok()
         .flatten()
         .filter(|m| !m.trim().is_empty())
+        .map(normalize_relate_model)
         .unwrap_or_else(|| CAN_HUB_AUTO_MODEL.to_string());
 
     Ok(CanHubStatus {
@@ -2429,7 +2526,7 @@ async fn get_can_hub_status(state: tauri::State<'_, AppState>) -> Result<CanHubS
         endpoint: status.endpoint,
         detail: status
             .detail
-            .unwrap_or_else(|| "未检测到运行中的 CAN HUB".to_string()),
+            .unwrap_or_else(|| "未检测到运行中的 CAN RELATE".to_string()),
         active_model,
         models,
     })
@@ -2441,11 +2538,14 @@ async fn activate_can_hub_provider(
     model: Option<String>,
 ) -> Result<CanHubStatus, String> {
     let provider = CanHubProvider::new();
-    let status = provider.check_connection().await.map_err(|e| e.to_string())?;
+    let status = provider
+        .check_connection()
+        .await
+        .map_err(|e| e.to_string())?;
     if !status.reachable {
-        return Err(status
-            .detail
-            .unwrap_or_else(|| "CAN HUB 不可用，请先启动 CAN HUB 并启用 AI 或配对设备".to_string()));
+        return Err(status.detail.unwrap_or_else(|| {
+            "CAN RELATE 不可用，请先打开 CAN RELATE 并启用 AI 或配对设备".to_string()
+        }));
     }
 
     let chosen_model = model
@@ -2505,7 +2605,9 @@ pub fn run() {
                 }
             }
             if let Some(active_sc) = registered_sc {
-                let _ = state.storage.set_setting("shortcuts.quick_translate", &active_sc);
+                let _ = state
+                    .storage
+                    .set_setting("shortcuts.quick_translate", &active_sc);
                 if let Ok(mut guard) = state.shortcut_status.lock() {
                     *guard = (true, None);
                 }
@@ -2569,17 +2671,14 @@ pub fn run() {
             // Build main window with platform-appropriate chrome:
             // macOS uses native Overlay titlebar (traffic lights + rounded corners + hairline border + native fullscreen),
             // while Windows/Linux uses frameless custom titlebar.
-            let main_builder = WebviewWindowBuilder::new(
-                app,
-                "main",
-                WebviewUrl::App("index.html".into()),
-            )
-            .title("CAN TRANSLATE")
-            .inner_size(1080.0, 720.0)
-            .min_inner_size(760.0, 540.0)
-            .resizable(true)
-            .maximizable(true)
-            .visible(!ecosystem_bridge::is_headless_launch());
+            let main_builder =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title("CAN TRANSLATE")
+                    .inner_size(1080.0, 720.0)
+                    .min_inner_size(760.0, 540.0)
+                    .resizable(true)
+                    .maximizable(true)
+                    .visible(!ecosystem_bridge::is_headless_launch());
             #[cfg(target_os = "macos")]
             let main_builder = main_builder
                 .decorations(true)
@@ -2596,9 +2695,8 @@ pub fn run() {
                 macos_fullscreen::install(&main_win, app.handle().clone());
 
                 let m_handle = main_win.clone();
-                let last_fullscreen = Arc::new(AtomicBool::new(
-                    main_win.is_fullscreen().unwrap_or(false),
-                ));
+                let last_fullscreen =
+                    Arc::new(AtomicBool::new(main_win.is_fullscreen().unwrap_or(false)));
                 main_win.on_window_event(move |event| match event {
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
@@ -2610,7 +2708,8 @@ pub fn run() {
                                 let h = m_handle.clone();
                                 tauri::async_runtime::spawn(async move {
                                     for _ in 0..20 {
-                                        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                                        tokio::time::sleep(std::time::Duration::from_millis(80))
+                                            .await;
                                         if !h.is_fullscreen().unwrap_or(false) {
                                             break;
                                         }

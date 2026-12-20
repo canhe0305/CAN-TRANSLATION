@@ -96,13 +96,13 @@ CAN-TRANSLATION/
 
 ### 4.1 `can-protocol` is shared with CAN HUB
 
-`crates/can-protocol` is the **single source of truth** for `AppManifest`, `RuntimeLease`, `DataPolicy`, `CanError` / `ErrorCode`, `CanEnvelope` and `canonical_capability()`. The sibling repo `../CAN-HUB` depends on it by relative path (`CAN-HUB/crates/can-contracts` re-exports these types).
+`crates/can-protocol` is the **single source of truth** for `AppManifest`, `RuntimeLease`, `DataPolicy`, `CanError` / `ErrorCode`, `CanEnvelope` and `canonical_capability()`. The runtime inside `../CAN-RELATE/runtime` depends on it by relative path (`CAN-RELATE/runtime/crates/can-contracts` re-exports these types).
 
 - Dependencies stay `serde` / `serde_json` only (enforced by test `stays_dependency_light`).
 - New fields must be optional (`#[serde(default)]`, and `skip_serializing_if` so older readers see unchanged files).
-- After changing it, also run `cargo test --offline --workspace` in `../CAN-HUB` if that repo is present.
-- Capability names follow `CAN-HUB/docs/series/CAPABILITIES.md`; legacy names (`translate`, `detect`, `screenshot_ocr`, …) are mapped by `canonical_capability()`.
-- Do not run `cargo fmt --all` from CAN-HUB; it reformats this whole workspace through the path dependency.
+- After changing it, also run `cargo test --offline --workspace` in `../CAN-RELATE/runtime` if that repo is present.
+- Capability names follow `CAN-RELATE/runtime/docs/series/CAPABILITIES.md`; legacy names (`translate`, `detect`, `screenshot_ocr`, …) are mapped by `canonical_capability()`.
+- Do not run `cargo fmt --all` from `CAN-RELATE/runtime`; it reformats this whole workspace through the path dependency.
 
 ### 4.2 Local HTTP service security model (`serve.rs` and `ecosystem_bridge.rs`)
 

@@ -1,8 +1,8 @@
 use can_protocol::{
-    can_home_dir, cors_response_headers, is_allowed_host_header, now_ms, register_app, write_runtime_lease, AppManifest, CanEnvelope,
-    CapabilitiesApiResponse, DetectApiRequest, DetectApiResponse, HealthApiResponse, RuntimeLease,
-    TranslateApiRequest, TranslateApiResponse, APP_ID_TRANSLATE, DEFAULT_TRANSLATE_PORT,
-    PROTOCOL_VERSION,
+    can_home_dir, cors_response_headers, is_allowed_host_header, now_ms, register_app,
+    write_runtime_lease, AppManifest, CanEnvelope, CapabilitiesApiResponse, DetectApiRequest,
+    DetectApiResponse, HealthApiResponse, RuntimeLease, TranslateApiRequest, TranslateApiResponse,
+    APP_ID_TRANSLATE, DEFAULT_TRANSLATE_PORT, PROTOCOL_VERSION,
 };
 use can_translate_core::{
     detect_language, Language, TranslationEvent, TranslationMode, TranslationProvider,
@@ -20,11 +20,11 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::AppState;
-use can_translate_storage::CredentialStore;
 use can_translate_http::{
     extract_message_text, infer_target_language_from_prompt, language_to_bcp47, read_http_request,
     token_matches, write_json_response, OpenAiChatRequest,
 };
+use can_translate_storage::CredentialStore;
 
 pub const NATIVE_HOST_NAME: &str = "app.can.translate";
 pub const CAN_EXTENSION_ID: &str = "hodhmahfbnkcfhiiacbdkpbhoodpjicd";
@@ -160,7 +160,9 @@ fn load_or_create_local_api_key(state: &AppState) -> String {
 }
 
 pub fn ensure_local_api_key(state: &AppState) -> String {
-    let mut cache = local_api_key_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = local_api_key_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(key) = cache.as_ref() {
         return key.clone();
     }
@@ -172,7 +174,9 @@ pub fn ensure_local_api_key(state: &AppState) -> String {
 pub fn regenerate_local_api_key(state: &AppState) -> String {
     let key = generate_local_api_key();
     store_local_api_key(state, &key);
-    *local_api_key_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(key.clone());
+    *local_api_key_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(key.clone());
     key
 }
 
@@ -195,9 +199,10 @@ pub fn is_local_api_enabled(state: &AppState) -> bool {
 }
 
 pub fn set_local_api_enabled(state: &AppState, enabled: bool) {
-    let _ = state
-        .storage
-        .set_setting(SETTING_LOCAL_API_ENABLED, if enabled { "true" } else { "false" });
+    let _ = state.storage.set_setting(
+        SETTING_LOCAL_API_ENABLED,
+        if enabled { "true" } else { "false" },
+    );
 }
 
 pub fn is_service_mode_enabled(state: &AppState) -> bool {
@@ -331,6 +336,13 @@ pub fn get_service_mode_info(state: &AppState) -> ServiceModeInfo {
         .get_setting("general.default_provider")
         .ok()
         .flatten()
+        .map(|provider| {
+            if provider == "can_hub" {
+                "can_relate".to_string()
+            } else {
+                provider
+            }
+        })
         .unwrap_or_else(|| "litert".to_string());
     let active_model = state
         .storage
@@ -427,7 +439,11 @@ pub fn list_tailscale_peers() -> Vec<TailscalePeer> {
             online,
         });
     }
-    peers.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.hostname.cmp(&b.hostname)));
+    peers.sort_by(|a, b| {
+        b.online
+            .cmp(&a.online)
+            .then_with(|| a.hostname.cmp(&b.hostname))
+    });
     peers
 }
 
@@ -492,7 +508,11 @@ fn generate_local_api_key() -> String {
 pub fn get_local_api_info(state: &AppState) -> LocalApiInfo {
     let port = BOUND_PORT.load(Ordering::Relaxed);
     let running = port != 0;
-    let effective_port = if running { port } else { DEFAULT_TRANSLATE_PORT };
+    let effective_port = if running {
+        port
+    } else {
+        DEFAULT_TRANSLATE_PORT
+    };
     let api_key = ensure_local_api_key(state);
     let enabled = is_local_api_enabled(state);
     LocalApiInfo {
@@ -554,7 +574,8 @@ fn resolve_cli_binary() -> Option<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        let installed = PathBuf::from("/Applications/CAN TRANSLATE.app/Contents/MacOS/cantranslate");
+        let installed =
+            PathBuf::from("/Applications/CAN TRANSLATE.app/Contents/MacOS/cantranslate");
         if installed.exists() {
             return Some(installed);
         }
@@ -705,7 +726,11 @@ pub fn install_browser_bridge(
 /// `~/.can/runtime/can-translate.json`.
 pub fn spawn_loopback_server(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let token = Arc::new(format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()));
+        let token = Arc::new(format!(
+            "{}{}",
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        ));
         if let Some(st) = app.try_state::<AppState>() {
             let _ = ensure_local_api_key(&st);
         }
@@ -714,7 +739,12 @@ pub fn spawn_loopback_server(app: tauri::AppHandle) {
         loop {
             let (preferred_port, network_mode) = app
                 .try_state::<AppState>()
-                .map(|st| (service_mode_port(&st), service_mode_bind_mode(&st) == "network"))
+                .map(|st| {
+                    (
+                        service_mode_port(&st),
+                        service_mode_bind_mode(&st) == "network",
+                    )
+                })
                 .unwrap_or((DEFAULT_TRANSLATE_PORT, false));
 
             // Loopback is always served (browser extension, native host, CAN HUB, other CAN apps).
@@ -874,6 +904,13 @@ async fn handle_connection(
                     .get_setting("general.default_provider")
                     .ok()
                     .flatten()
+                    .map(|provider| {
+                        if provider == "can_hub" {
+                            "can_relate".to_string()
+                        } else {
+                            provider
+                        }
+                    })
                     .unwrap_or_else(|| "litert".to_string());
                 let m = st
                     .storage
@@ -889,11 +926,20 @@ async fn handle_connection(
                     .unwrap_or(true);
                 (p, m, r)
             })
-            .unwrap_or_else(|| ("litert".to_string(), crate::DEFAULT_MODEL_ID.to_string(), false));
+            .unwrap_or_else(|| {
+                (
+                    "litert".to_string(),
+                    crate::DEFAULT_MODEL_ID.to_string(),
+                    false,
+                )
+            });
 
         // Unauthenticated callers only learn that the service is up and whether it is ready.
         if !authorized {
-            let env = CanEnvelope::ok("health", HealthApiResponse::minimal(APP_ID_TRANSLATE, ready));
+            let env = CanEnvelope::ok(
+                "health",
+                HealthApiResponse::minimal(APP_ID_TRANSLATE, ready),
+            );
             return write_json_response(&mut stream, &cors, 200, "OK", &env).await;
         }
         let env = CanEnvelope::ok(
@@ -937,6 +983,13 @@ async fn handle_connection(
                     .get_setting("general.default_provider")
                     .ok()
                     .flatten()
+                    .map(|provider| {
+                        if provider == "can_hub" {
+                            "can_relate".to_string()
+                        } else {
+                            provider
+                        }
+                    })
                     .unwrap_or_else(|| "litert".to_string());
                 let m = st
                     .storage
@@ -947,7 +1000,13 @@ async fn handle_connection(
                 let sm = is_service_mode_enabled(&st);
                 (p, m, sm)
             })
-            .unwrap_or_else(|| ("litert".to_string(), crate::DEFAULT_MODEL_ID.to_string(), false));
+            .unwrap_or_else(|| {
+                (
+                    "litert".to_string(),
+                    crate::DEFAULT_MODEL_ID.to_string(),
+                    false,
+                )
+            });
 
         let env = CanEnvelope::ok(
             "capabilities",
@@ -977,7 +1036,6 @@ async fn handle_connection(
         );
         return write_json_response(&mut stream, &cors, 200, "OK", &env).await;
     }
-
 
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/v1/models") => {
@@ -1038,7 +1096,8 @@ async fn handle_connection(
                 let err = serde_json::json!({
                     "error": { "message": "App state unavailable", "type": "server_error" }
                 });
-                return write_json_response(&mut stream, &cors, 503, "Service Unavailable", &err).await;
+                return write_json_response(&mut stream, &cors, 503, "Service Unavailable", &err)
+                    .await;
             };
 
             let mut system_parts = Vec::new();
@@ -1212,8 +1271,14 @@ async fn handle_connection(
                                 "type": "server_error"
                             }
                         });
-                        write_json_response(&mut stream, &cors, 500, "Internal Server Error", &payload)
-                            .await
+                        write_json_response(
+                            &mut stream,
+                            &cors,
+                            500,
+                            "Internal Server Error",
+                            &payload,
+                        )
+                        .await
                     }
                 }
             }
@@ -1250,7 +1315,8 @@ async fn handle_connection(
             };
             let Some(st) = app.try_state::<AppState>() else {
                 let env: CanEnvelope<()> = CanEnvelope::err("translate", "app state unavailable");
-                return write_json_response(&mut stream, &cors, 503, "Service Unavailable", &env).await;
+                return write_json_response(&mut stream, &cors, 503, "Service Unavailable", &env)
+                    .await;
             };
             let service = st.build_service();
             let target_lang_code = body.target_language.clone();
@@ -1299,9 +1365,12 @@ async fn handle_connection(
                     write_json_response(&mut stream, &cors, 200, "OK", &env).await
                 }
                 Err(err) => {
-                    let env: CanEnvelope<()> =
-                        CanEnvelope::err("translate", format!("{} ({})", err.message, err.suggestion));
-                    write_json_response(&mut stream, &cors, 500, "Internal Server Error", &env).await
+                    let env: CanEnvelope<()> = CanEnvelope::err(
+                        "translate",
+                        format!("{} ({})", err.message, err.suggestion),
+                    );
+                    write_json_response(&mut stream, &cors, 500, "Internal Server Error", &env)
+                        .await
                 }
             }
         }
@@ -1318,7 +1387,8 @@ async fn handle_connection(
             let Some(st) = app.try_state::<AppState>() else {
                 let env: CanEnvelope<()> =
                     CanEnvelope::err("translate_stream", "app state unavailable");
-                return write_json_response(&mut stream, &cors, 503, "Service Unavailable", &env).await;
+                return write_json_response(&mut stream, &cors, 503, "Service Unavailable", &env)
+                    .await;
             };
             let service = st.build_service();
             let target_lang_code = body.target_language.clone();
@@ -1355,8 +1425,14 @@ async fn handle_connection(
                         "translate_stream",
                         format!("{} ({})", err.message, err.suggestion),
                     );
-                    return write_json_response(&mut stream, &cors, 500, "Internal Server Error", &env)
-                        .await;
+                    return write_json_response(
+                        &mut stream,
+                        &cors,
+                        500,
+                        "Internal Server Error",
+                        &env,
+                    )
+                    .await;
                 }
             };
 

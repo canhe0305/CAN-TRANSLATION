@@ -15,17 +15,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-pub const CAN_HUB_PROVIDER_ID: &str = "can_hub";
-pub const CAN_HUB_AUTO_MODEL: &str = "can-hub-auto";
-const CAN_HUB_LEASE_ID: &str = "can-hub";
+pub const CAN_HUB_PROVIDER_ID: &str = "can_relate";
+pub const CAN_HUB_AUTO_MODEL: &str = "can-relate-auto";
+const CAN_RELATE_LEASE_ID: &str = "can-relate";
+const LEGACY_CAN_HUB_LEASE_ID: &str = "can-hub";
+const LEGACY_CAN_HUB_AUTO_MODEL: &str = "can-hub-auto";
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Zero-config translation provider that routes requests through the local
-/// CAN HUB gateway (`~/.can/runtime/can-hub.json` -> `127.0.0.1:47631`).
+/// CAN RELATE gateway (`~/.can/runtime/can-relate.json` -> `127.0.0.1:47631`).
 ///
-/// CAN HUB decides whether to run on its configured local/cloud AI model or
+/// CAN RELATE decides whether to run on its configured local/cloud AI model or
 /// relay to a paired Tailscale node (e.g. MacBook Air -> Windows GPU PC).
 pub struct CanHubProvider {
     client: reqwest::Client,
@@ -93,37 +95,47 @@ impl CanHubProvider {
         }
         if !status.is_success() {
             return Err(ProviderError::InvalidResponse {
-                detail: format!("CAN HUB /v1/services 返回 HTTP {status}"),
+                detail: format!("CAN RELATE /v1/services 返回 HTTP {status}"),
             });
         }
 
         resp.json::<HubServicesResponse>()
             .await
             .map_err(|e| ProviderError::InvalidResponse {
-                detail: format!("解析 CAN HUB 服务列表失败: {e}"),
+                detail: format!("解析 CAN RELATE 服务列表失败: {e}"),
             })
     }
 }
 
-/// Read `~/.can/runtime/can-hub.json`, supporting both `CAN_SUITE_HOME` and legacy `CAN_HOME`.
+/// Read `~/.can/runtime/can-relate.json`, falling back to the previous
+/// `can-hub.json` lease, and supporting both `CAN_SUITE_HOME` and legacy `CAN_HOME`.
 pub fn discover_hub_lease() -> Option<RuntimeLease> {
-    if let Some(lease) = read_runtime_lease(CAN_HUB_LEASE_ID) {
-        return Some(lease);
+    for lease_id in [CAN_RELATE_LEASE_ID, LEGACY_CAN_HUB_LEASE_ID] {
+        if let Some(lease) = read_runtime_lease(lease_id) {
+            return Some(lease);
+        }
     }
     let legacy_home = std::env::var("CAN_HOME").ok()?;
     let trimmed = legacy_home.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let path = PathBuf::from(trimmed)
-        .join("runtime")
-        .join(format!("{CAN_HUB_LEASE_ID}.json"));
-    let raw = std::fs::read_to_string(path).ok()?;
-    let lease: RuntimeLease = serde_json::from_str(&raw).ok()?;
-    if lease.port == 0 || lease.token.is_empty() || !is_pid_alive(lease.pid) {
-        return None;
+    for lease_id in [CAN_RELATE_LEASE_ID, LEGACY_CAN_HUB_LEASE_ID] {
+        let path = PathBuf::from(trimmed)
+            .join("runtime")
+            .join(format!("{lease_id}.json"));
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(lease) = serde_json::from_str::<RuntimeLease>(&raw) else {
+            continue;
+        };
+        if lease.port == 0 || lease.token.is_empty() || !is_pid_alive(lease.pid) {
+            continue;
+        }
+        return Some(lease);
     }
-    Some(lease)
+    None
 }
 
 #[derive(Debug, Deserialize)]
@@ -187,7 +199,7 @@ fn map_reqwest_error(err: reqwest::Error) -> ProviderError {
         };
     }
     ProviderError::NetworkUnavailable {
-        detail: format!("无法连接本机 CAN HUB: {err}"),
+        detail: format!("无法连接本机 CAN RELATE: {err}"),
     }
 }
 
@@ -216,7 +228,7 @@ fn mode_to_name(mode: TranslationMode) -> &'static str {
     }
 }
 
-/// Ensure `request_id` parses as a valid UUID for CAN HUB's `InvokeRequest`.
+/// Ensure `request_id` parses as a valid UUID for CAN RELATE's `InvokeRequest`.
 fn ensure_uuid_string(raw: &str) -> String {
     let trimmed = raw.trim();
     let bytes = trimmed.as_bytes();
@@ -266,7 +278,7 @@ impl TranslationProvider for CanHubProvider {
                 endpoint: String::new(),
                 reachable: false,
                 version: None,
-                detail: Some("未检测到运行中的 CAN HUB，请先启动 CAN HUB".to_string()),
+                detail: Some("未检测到运行中的 CAN RELATE，请先启动 CAN RELATE".to_string()),
             });
         };
 
@@ -286,27 +298,34 @@ impl TranslationProvider for CanHubProvider {
                         reachable: false,
                         version: None,
                         detail: Some(
-                            "CAN HUB 已运行，但尚未在 CAN HUB 设置中启用 AI 模型或配对远程设备"
+                            "CAN RELATE 已运行，但尚未在 CAN RELATE 设置中启用 AI 模型或配对远程设备"
                                 .to_string(),
                         ),
                     });
                 }
 
-                let is_relay_only = ready
-                    .iter()
-                    .all(|s| s.service_id == "can-hub-remote-relay");
+                let is_relay_only = ready.iter().all(|s| {
+                    s.service_id == "can-relate-remote-relay"
+                        || s.service_id == "can-hub-remote-relay"
+                });
                 let first_model = ready
                     .iter()
                     .flat_map(|s| s.models.iter())
-                    .find(|m| !m.trim().is_empty() && m.as_str() != "remote-auto")
+                    .find(|m| {
+                        let trimmed = m.trim();
+                        !trimmed.is_empty()
+                            && trimmed != "remote-auto"
+                            && trimmed != CAN_HUB_AUTO_MODEL
+                            && trimmed != LEGACY_CAN_HUB_AUTO_MODEL
+                    })
                     .cloned();
 
                 let detail = if is_relay_only {
-                    "已连接 CAN HUB（跨设备算力中继）".to_string()
+                    "已连接 CAN RELATE（跨设备算力中继）".to_string()
                 } else if let Some(model) = first_model {
-                    format!("已连接 CAN HUB · {model}")
+                    format!("已连接 CAN RELATE · {model}")
                 } else {
-                    "已连接 CAN HUB（自动路由）".to_string()
+                    "已连接 CAN RELATE（自动路由）".to_string()
                 };
 
                 Ok(ConnectionStatus {
@@ -345,7 +364,7 @@ impl TranslationProvider for CanHubProvider {
 
         let mut models = vec![ModelInfo {
             id: CAN_HUB_AUTO_MODEL.to_string(),
-            name: "CAN HUB 自动路由".to_string(),
+            name: "CAN RELATE 自动路由".to_string(),
             provider_id: CAN_HUB_PROVIDER_ID.to_string(),
             size_bytes: None,
             parameter_size: None,
@@ -355,6 +374,7 @@ impl TranslationProvider for CanHubProvider {
 
         let mut seen = HashSet::new();
         seen.insert(CAN_HUB_AUTO_MODEL.to_string());
+        seen.insert(LEGACY_CAN_HUB_AUTO_MODEL.to_string());
         seen.insert("remote-auto".to_string());
 
         for service in ready {
@@ -365,7 +385,7 @@ impl TranslationProvider for CanHubProvider {
                 }
                 models.push(ModelInfo {
                     id: trimmed.to_string(),
-                    name: format!("CAN HUB · {trimmed}"),
+                    name: format!("CAN RELATE · {trimmed}"),
                     provider_id: CAN_HUB_PROVIDER_ID.to_string(),
                     size_bytes: None,
                     parameter_size: None,
@@ -381,11 +401,11 @@ impl TranslationProvider for CanHubProvider {
         &self,
         prepared: PreparedTranslationRequest,
     ) -> Result<TranslationStream, ProviderError> {
-        let lease = self.resolve_lease().ok_or_else(|| {
-            ProviderError::NetworkUnavailable {
-                detail: "未检测到运行中的 CAN HUB，请先打开 CAN HUB".to_string(),
-            }
-        })?;
+        let lease = self
+            .resolve_lease()
+            .ok_or_else(|| ProviderError::NetworkUnavailable {
+                detail: "未检测到运行中的 CAN RELATE，请先打开 CAN RELATE".to_string(),
+            })?;
 
         let request_id = prepared.request.id.clone();
         let cancel_token = CancellationToken::new();
@@ -398,6 +418,7 @@ impl TranslationProvider for CanHubProvider {
             let trimmed = prepared.model_id.trim();
             if trimmed.is_empty()
                 || trimmed == CAN_HUB_AUTO_MODEL
+                || trimmed == LEGACY_CAN_HUB_AUTO_MODEL
                 || trimmed == "can-translate-local"
                 || trimmed == "remote-auto"
             {
@@ -458,7 +479,7 @@ impl TranslationProvider for CanHubProvider {
             let body = resp.text().await.unwrap_or_default();
             self.active_tasks.lock().unwrap().remove(&request_id);
             return Err(ProviderError::InvalidResponse {
-                detail: format!("CAN HUB 网关返回 HTTP {status}: {body}"),
+                detail: format!("CAN RELATE 网关返回 HTTP {status}: {body}"),
             });
         }
 
@@ -502,8 +523,8 @@ impl TranslationProvider for CanHubProvider {
                         let _ = tx
                             .send(TranslationEvent::Failed(TranslationError::new(
                                 ErrorCode::InvalidOutput,
-                                "CAN HUB 返回了空翻译结果",
-                                "请检查 CAN HUB 设置中的 AI 模型或已配对设备状态。",
+                                "CAN RELATE 返回了空翻译结果",
+                                "请检查 CAN RELATE 设置中的 AI 模型或已配对设备状态。",
                             )))
                             .await;
                     }
@@ -513,12 +534,12 @@ impl TranslationProvider for CanHubProvider {
                         .error
                         .map(|e| e.message)
                         .filter(|m| !m.trim().is_empty())
-                        .unwrap_or_else(|| "CAN HUB 翻译调用失败".to_string());
+                        .unwrap_or_else(|| "CAN RELATE 翻译调用失败".to_string());
                     let _ = tx
                         .send(TranslationEvent::Failed(TranslationError::new(
                             ErrorCode::InvalidOutput,
                             msg,
-                            "请检查 CAN HUB 设置中的 AI 模型连接或已配对的远程设备。",
+                            "请检查 CAN RELATE 设置中的 AI 模型连接或已配对的远程设备。",
                         )))
                         .await;
                 }
@@ -526,8 +547,8 @@ impl TranslationProvider for CanHubProvider {
                     let _ = tx
                         .send(TranslationEvent::Failed(TranslationError::new(
                             ErrorCode::InvalidOutput,
-                            format!("解析 CAN HUB 响应失败: {e}"),
-                            "请确认 CAN HUB 已更新到最新版本。",
+                            format!("解析 CAN RELATE 响应失败: {e}"),
+                            "请确认 CAN RELATE 已更新到最新版本。",
                         )))
                         .await;
                 }

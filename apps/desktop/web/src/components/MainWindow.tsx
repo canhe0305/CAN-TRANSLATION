@@ -341,21 +341,21 @@ export function MainWindow() {
     }
   }
   if (canHubStatus?.available) {
-    const autoLabel = uiLang === "en" ? "CAN HUB · Auto Route" : "CAN HUB · 自动路由";
-    addOpt("can_hub", "can-hub-auto", autoLabel);
+    const autoLabel = uiLang === "en" ? "CAN RELATE · Auto Route" : "CAN RELATE · 自动路由";
+    addOpt("can_relate", "can-relate-auto", autoLabel);
     for (const item of canHubStatus.models) {
-      if (item.id !== "can-hub-auto") {
-        addOpt("can_hub", item.id, `CAN HUB · ${item.id}`);
+      if (item.id !== "can-relate-auto" && item.id !== "can-hub-auto") {
+        addOpt("can_relate", item.id, `CAN RELATE · ${item.id}`);
       }
     }
   }
   const fallbackLabel =
-    providerId === "can_hub"
-      ? modelId === "can-hub-auto"
+    providerId === "can_relate" || providerId === "can_hub"
+      ? modelId === "can-relate-auto" || modelId === "can-hub-auto"
         ? uiLang === "en"
-          ? "CAN HUB · Auto Route"
-          : "CAN HUB · 自动路由"
-        : `CAN HUB · ${modelId}`
+          ? "CAN RELATE · Auto Route"
+          : "CAN RELATE · 自动路由"
+        : `CAN RELATE · ${modelId}`
       : `${providerId} · ${modelId}`;
   addOpt(providerId, modelId, fallbackLabel);
 
