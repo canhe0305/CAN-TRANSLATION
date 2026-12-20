@@ -680,177 +680,6 @@ export function SettingsModal({
                       </div>
                     </div>
 
-                    <div className="cans-card" style={{ gap: 8 }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <strong style={{ fontSize: 13 }}>
-                          {uiLang === "en"
-                            ? "Remote CAN Device (Windows / Tailscale)"
-                            : "远程 CAN 设备（Windows 工作站 / Tailscale）"}
-                        </strong>
-                        {remoteCan?.is_active ? (
-                          <span className="cans-pill" style={{ fontSize: 11 }}>
-                            <span className="cans-dot" />
-                            {uiLang === "en" ? "Active" : "当前启用"}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
-                        {uiLang === "en"
-                          ? "Use another computer running CAN Translate Service Mode without downloading local models on this device."
-                          : "直接调用另一台已开启 Service Mode 的 CAN Translate 设备（如 Windows 工作站），本机无需下载本地模型。"}
-                      </div>
-                      {tailscalePeers.some((p) => p.online) && (
-                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                          <span style={{ fontSize: 11, color: "var(--p-cans-muted)" }}>
-                            {uiLang === "en" ? "Tailscale peers:" : "在线 Tailscale 设备："}
-                          </span>
-                          {tailscalePeers
-                            .filter((p) => p.online)
-                            .map((peer) => (
-                              <button
-                                key={peer.hostname}
-                                type="button"
-                                className="cans-pill"
-                                style={{ cursor: "pointer", fontSize: 11 }}
-                                onClick={() => {
-                                  const target = peer.https_url || peer.direct_url || "";
-                                  if (target) setRemoteUrl(target);
-                                }}
-                                title={peer.https_url || peer.direct_url || ""}
-                              >
-                                <span className="cans-dot" />
-                                {peer.hostname}
-                                {peer.os ? ` (${peer.os})` : ""}
-                              </button>
-                            ))}
-                        </div>
-                      )}
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                        <label style={{ fontSize: 12 }}>
-                          {uiLang === "en" ? "Remote Endpoint" : "远程地址 (Tailscale HTTPS / IP)"}
-                          <input
-                            className="cans-input"
-                            style={{ marginTop: 4 }}
-                            placeholder="https://windows-pc.tailnet.ts.net"
-                            value={remoteUrl}
-                            onChange={(e) => setRemoteUrl(e.target.value)}
-                          />
-                        </label>
-                        <label style={{ fontSize: 12 }}>
-                          {uiLang === "en" ? "API Key" : "远程 API Key"}
-                          <input
-                            className="cans-input"
-                            type="password"
-                            style={{ marginTop: 4 }}
-                            placeholder={
-                              remoteCan?.has_key
-                                ? uiLang === "en"
-                                  ? "Saved (leave blank to keep)"
-                                  : "已保存（留空则沿用）"
-                                : "can-local-..."
-                            }
-                            value={remoteKey}
-                            onChange={(e) => setRemoteKey(e.target.value)}
-                          />
-                        </label>
-                      </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                        <select
-                          className="cans-input"
-                          style={{ width: 220, fontSize: 12 }}
-                          value={remoteModel}
-                          onChange={(e) => setRemoteModel(e.target.value)}
-                        >
-                          <option value="can-translate-local">
-                            {uiLang === "en" ? "Default (Remote Host Active)" : "默认（跟随远程主机当前模型）"}
-                          </option>
-                          {remoteModels
-                            .filter((m) => m.id !== "can-translate-local")
-                            .map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.name}
-                              </option>
-                            ))}
-                        </select>
-                        <button
-                          type="button"
-                          className="cans-btn cans-btn-soft"
-                          style={{ fontSize: 12 }}
-                          disabled={remoteTesting}
-                          onClick={async () => {
-                            setRemoteTesting(true);
-                            setRemoteFeedback("");
-                            try {
-                              const res = await testRemoteCanConnection({
-                                baseUrl: remoteUrl,
-                                apiKey: remoteKey || undefined,
-                              });
-                              if (res.reachable) {
-                                setRemoteModels(res.models);
-                                setRemoteFeedback(
-                                  uiLang === "en"
-                                    ? `Connected (${res.latency_ms} ms): ${res.detail}`
-                                    : `连接成功 (${res.latency_ms} ms)：${res.detail}`,
-                                );
-                              } else {
-                                setRemoteFeedback(res.detail);
-                              }
-                            } catch (err) {
-                              setRemoteFeedback(String(err));
-                            } finally {
-                              setRemoteTesting(false);
-                            }
-                          }}
-                        >
-                          {remoteTesting
-                            ? uiLang === "en"
-                              ? "Testing..."
-                              : "检测中…"
-                            : uiLang === "en"
-                              ? "Test & Fetch Models"
-                              : "测试并拉取模型"}
-                        </button>
-                        <button
-                          type="button"
-                          className="cans-btn cans-btn-primary"
-                          style={{ fontSize: 12 }}
-                          disabled={remoteTesting}
-                          onClick={async () => {
-                            setRemoteTesting(true);
-                            setRemoteFeedback("");
-                            try {
-                              const updated = await saveRemoteCanConfig({
-                                baseUrl: remoteUrl,
-                                apiKey: remoteKey || undefined,
-                                model: remoteModel,
-                                activate: true,
-                              });
-                              setRemoteCan(updated);
-                              setDefaultProvider("remote_can");
-                              setDefaultModel(updated.model);
-                              await onRefresh();
-                              setRemoteFeedback(
-                                uiLang === "en"
-                                  ? `Activated Remote Device (${updated.model})`
-                                  : `已切换为远程设备推理 (${updated.model})`,
-                              );
-                            } catch (err) {
-                              setRemoteFeedback(String(err));
-                            } finally {
-                              setRemoteTesting(false);
-                            }
-                          }}
-                        >
-                          {uiLang === "en" ? "Verify & Activate Remote" : "验证并启用远程设备"}
-                        </button>
-                      </div>
-                      {remoteFeedback && (
-                        <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
-                          {remoteFeedback}
-                        </div>
-                      )}
-                    </div>
-
                     <div style={{ display: "flex", gap: 12, minHeight: 330 }}>
                       <div
                         style={{
@@ -1263,6 +1092,191 @@ export function SettingsModal({
 
             {tab === "integrations" && (
               <>
+                <details className="cans-card" open={remoteCan?.is_active ?? false} style={{ gap: 8 }}>
+                  <summary
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      cursor: "pointer",
+                      listStyle: "none",
+                    }}
+                  >
+                    <strong style={{ fontSize: 13 }}>
+                      {uiLang === "en"
+                        ? "Cross-Device Inference (Tailscale / Optional)"
+                        : "跨设备算力调用（Tailscale · 可选）"}
+                    </strong>
+                    <span className="cans-pill" style={{ fontSize: 11 }}>
+                      {remoteCan?.is_active ? (
+                        <>
+                          <span className="cans-dot" />
+                          {uiLang === "en" ? "Active" : "已启用"}
+                        </>
+                      ) : uiLang === "en" ? (
+                        "Optional"
+                      ) : (
+                        "未启用"
+                      )}
+                    </span>
+                  </summary>
+                  <div style={{ fontSize: 12, color: "var(--p-cans-muted)", marginTop: 8 }}>
+                    {uiLang === "en"
+                      ? "Optionally connect to another personal device running CAN Translate Service Mode or CAN HUB over Tailscale (stays private, not a third-party cloud API)."
+                      : "可选：通过私有 Tailscale 网络调用另一台个人设备上的模型（数据不出个人设备，不属于第三方云端 API；也可直接由 CAN HUB 统一调度）。"}
+                  </div>
+                  {tailscalePeers.some((p) => p.online) && (
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>
+                      <span style={{ fontSize: 11, color: "var(--p-cans-muted)" }}>
+                        {uiLang === "en" ? "Tailscale peers:" : "选择 Tailscale 设备："}
+                      </span>
+                      {tailscalePeers
+                        .filter((p) => p.online)
+                        .map((peer) => (
+                          <button
+                            key={peer.hostname}
+                            type="button"
+                            className="cans-pill"
+                            style={{ cursor: "pointer", fontSize: 11 }}
+                            onClick={() => {
+                              const target = peer.https_url || peer.direct_url || "";
+                              if (target) setRemoteUrl(target);
+                            }}
+                            title={peer.https_url || peer.direct_url || ""}
+                          >
+                            <span className="cans-dot" />
+                            {peer.hostname}
+                            {peer.os ? ` (${peer.os})` : ""}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 8 }}>
+                    <label style={{ fontSize: 12 }}>
+                      {uiLang === "en" ? "Remote Endpoint" : "远程地址 (Tailscale HTTPS / IP)"}
+                      <input
+                        className="cans-input"
+                        style={{ marginTop: 4 }}
+                        placeholder="https://windows-pc.tailnet.ts.net"
+                        value={remoteUrl}
+                        onChange={(e) => setRemoteUrl(e.target.value)}
+                      />
+                    </label>
+                    <label style={{ fontSize: 12 }}>
+                      {uiLang === "en" ? "API Key" : "远程 API Key"}
+                      <input
+                        className="cans-input"
+                        type="password"
+                        style={{ marginTop: 4 }}
+                        placeholder={
+                          remoteCan?.has_key
+                            ? uiLang === "en"
+                              ? "Saved (leave blank to keep)"
+                              : "已保存（留空则沿用）"
+                            : "can-local-..."
+                        }
+                        value={remoteKey}
+                        onChange={(e) => setRemoteKey(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                    <select
+                      className="cans-input"
+                      style={{ width: 220, fontSize: 12 }}
+                      value={remoteModel}
+                      onChange={(e) => setRemoteModel(e.target.value)}
+                    >
+                      <option value="can-translate-local">
+                        {uiLang === "en" ? "Default (Remote Host Active)" : "默认（跟随远程主机当前模型）"}
+                      </option>
+                      {remoteModels
+                        .filter((m) => m.id !== "can-translate-local")
+                        .map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name}
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="cans-btn cans-btn-soft"
+                      style={{ fontSize: 12 }}
+                      disabled={remoteTesting}
+                      onClick={async () => {
+                        setRemoteTesting(true);
+                        setRemoteFeedback("");
+                        try {
+                          const res = await testRemoteCanConnection({
+                            baseUrl: remoteUrl,
+                            apiKey: remoteKey || undefined,
+                          });
+                          if (res.reachable) {
+                            setRemoteModels(res.models);
+                            setRemoteFeedback(
+                              uiLang === "en"
+                                ? `Connected (${res.latency_ms} ms): ${res.detail}`
+                                : `连接成功 (${res.latency_ms} ms)：${res.detail}`,
+                            );
+                          } else {
+                            setRemoteFeedback(res.detail);
+                          }
+                        } catch (err) {
+                          setRemoteFeedback(String(err));
+                        } finally {
+                          setRemoteTesting(false);
+                        }
+                      }}
+                    >
+                      {remoteTesting
+                        ? uiLang === "en"
+                          ? "Testing..."
+                          : "检测中…"
+                        : uiLang === "en"
+                          ? "Test & Fetch Models"
+                          : "测试并拉取模型"}
+                    </button>
+                    <button
+                      type="button"
+                      className="cans-btn cans-btn-primary"
+                      style={{ fontSize: 12 }}
+                      disabled={remoteTesting}
+                      onClick={async () => {
+                        setRemoteTesting(true);
+                        setRemoteFeedback("");
+                        try {
+                          const updated = await saveRemoteCanConfig({
+                            baseUrl: remoteUrl,
+                            apiKey: remoteKey || undefined,
+                            model: remoteModel,
+                            activate: true,
+                          });
+                          setRemoteCan(updated);
+                          setDefaultProvider("remote_can");
+                          setDefaultModel(updated.model);
+                          await onRefresh();
+                          setRemoteFeedback(
+                            uiLang === "en"
+                              ? `Activated Remote Device (${updated.model})`
+                              : `已切换为远程设备推理 (${updated.model})`,
+                          );
+                        } catch (err) {
+                          setRemoteFeedback(String(err));
+                        } finally {
+                          setRemoteTesting(false);
+                        }
+                      }}
+                    >
+                      {uiLang === "en" ? "Verify & Activate Remote" : "验证并启用远程设备"}
+                    </button>
+                  </div>
+                  {remoteFeedback && (
+                    <div style={{ fontSize: 12, color: "var(--p-cans-muted)", marginTop: 6 }}>
+                      {remoteFeedback}
+                    </div>
+                  )}
+                </details>
+
                 <div className="cans-card">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <strong style={{ fontSize: 13 }}>
