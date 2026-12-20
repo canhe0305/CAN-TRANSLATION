@@ -13,10 +13,10 @@ use can_translate_core::{
 use can_translate_platform::{detect_device_capabilities, DeviceCapabilities};
 use can_translate_providers::{
     delete_litert_model, download_model_with_progress, AnthropicConfig, AnthropicProvider,
-    DownloadEvent, LiteRtBackend, LiteRtConfig, LiteRtProvider, OllamaConfig, OllamaProvider,
-    OpenAiCompatibleProvider, OpenAiConfig, RemoteCanConfig, RemoteCanProvider,
-    ANTHROPIC_PROVIDER_ID, DEFAULT_ANTHROPIC_ENDPOINT, DEFAULT_OLLAMA_ENDPOINT, LITERT_PROVIDER_ID,
-    OLLAMA_PROVIDER_ID, REMOTE_CAN_PROVIDER_ID,
+    CanHubProvider, DownloadEvent, LiteRtBackend, LiteRtConfig, LiteRtProvider, OllamaConfig,
+    OllamaProvider, OpenAiCompatibleProvider, OpenAiConfig, RemoteCanConfig, RemoteCanProvider,
+    ANTHROPIC_PROVIDER_ID, CAN_HUB_AUTO_MODEL, CAN_HUB_PROVIDER_ID, DEFAULT_ANTHROPIC_ENDPOINT,
+    DEFAULT_OLLAMA_ENDPOINT, LITERT_PROVIDER_ID, OLLAMA_PROVIDER_ID, REMOTE_CAN_PROVIDER_ID,
 };
 use can_translate_storage::{CredentialStore, HistoryRecord, LocalStorage, OsCredentialStore};
 use serde::{Deserialize, Serialize};
@@ -409,6 +409,9 @@ impl AppState {
         }) {
             reg.register(Arc::new(rc) as Arc<dyn TranslationProvider>);
         }
+
+        // Always register the zero-config local CAN HUB gateway provider.
+        reg.register(Arc::new(CanHubProvider::new()) as Arc<dyn TranslationProvider>);
 
         if let Ok(mut guard) = self.registry.write() {
             *guard = Arc::new(reg);
@@ -2187,6 +2190,16 @@ pub struct RemoteCanTestResult {
     pub models: Vec<ModelInfo>,
 }
 
+#[derive(Serialize, Clone)]
+pub struct CanHubStatus {
+    pub available: bool,
+    pub active: bool,
+    pub endpoint: String,
+    pub detail: String,
+    pub active_model: String,
+    pub models: Vec<ModelInfo>,
+}
+
 #[tauri::command]
 fn get_service_mode_info(state: tauri::State<'_, AppState>) -> ecosystem_bridge::ServiceModeInfo {
     ecosystem_bridge::get_service_mode_info(&state)
@@ -2383,6 +2396,72 @@ async fn save_remote_can_config(
     state.rebuild_registry();
 
     Ok(get_remote_can_config(state))
+}
+
+#[tauri::command]
+async fn get_can_hub_status(state: tauri::State<'_, AppState>) -> Result<CanHubStatus, String> {
+    let provider = CanHubProvider::new();
+    let status = provider.check_connection().await.map_err(|e| e.to_string())?;
+    let models = if status.reachable {
+        provider.list_models().await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let active = state
+        .storage
+        .get_setting("general.default_provider")
+        .ok()
+        .flatten()
+        .map(|p| p == CAN_HUB_PROVIDER_ID)
+        .unwrap_or(false);
+    let active_model = state
+        .storage
+        .get_setting("general.default_model")
+        .ok()
+        .flatten()
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| CAN_HUB_AUTO_MODEL.to_string());
+
+    Ok(CanHubStatus {
+        available: status.reachable,
+        active,
+        endpoint: status.endpoint,
+        detail: status
+            .detail
+            .unwrap_or_else(|| "未检测到运行中的 CAN HUB".to_string()),
+        active_model,
+        models,
+    })
+}
+
+#[tauri::command]
+async fn activate_can_hub_provider(
+    state: tauri::State<'_, AppState>,
+    model: Option<String>,
+) -> Result<CanHubStatus, String> {
+    let provider = CanHubProvider::new();
+    let status = provider.check_connection().await.map_err(|e| e.to_string())?;
+    if !status.reachable {
+        return Err(status
+            .detail
+            .unwrap_or_else(|| "CAN HUB 不可用，请先启动 CAN HUB 并启用 AI 或配对设备".to_string()));
+    }
+
+    let chosen_model = model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| CAN_HUB_AUTO_MODEL.to_string());
+
+    state
+        .storage
+        .set_setting("general.default_provider", CAN_HUB_PROVIDER_ID)?;
+    state
+        .storage
+        .set_setting("general.default_model", &chosen_model)?;
+    state.rebuild_registry();
+
+    get_can_hub_status(state).await
 }
 
 #[tauri::command]
@@ -2692,6 +2771,8 @@ pub fn run() {
             get_remote_can_config,
             test_remote_can_connection,
             save_remote_can_config,
+            get_can_hub_status,
+            activate_can_hub_provider,
             install_browser_bridge,
         ])
         .build(tauri::generate_context!())

@@ -380,3 +380,13 @@ export function saveRemoteCanConfig(params: {
 }): Promise<import("./types").RemoteCanInfo> {
   return invoke("save_remote_can_config", params);
 }
+
+export function getCanHubStatus(): Promise<import("./types").CanHubStatus> {
+  return invoke("get_can_hub_status");
+}
+
+export function activateCanHubProvider(
+  model?: string,
+): Promise<import("./types").CanHubStatus> {
+  return invoke("activate_can_hub_provider", { model: model || null });
+}

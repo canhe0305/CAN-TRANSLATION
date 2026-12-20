@@ -16,6 +16,7 @@ import {
   appToggleFullscreen,
   appToggleMaximize,
   cancelTranslation,
+  getCanHubStatus,
   getDeviceAndProviders,
   getSettingsSnapshot,
   getWarmupStatus,
@@ -31,6 +32,7 @@ import {
 } from "../tauri";
 import type {
   AppSettingsSnapshot,
+  CanHubStatus,
   ConnectionStatus,
   DeviceCapabilities,
   HistoryRecord,
@@ -71,6 +73,7 @@ export function MainWindow() {
   const [litertModels, setLitertModels] = useState<ModelInfo[]>([]);
   const [ollamaModels, setOllamaModels] = useState<ModelInfo[]>([]);
   const [cloudProfiles, setCloudProfiles] = useState<CloudProviderProfile[]>([]);
+  const [canHubStatus, setCanHubStatus] = useState<CanHubStatus | null>(null);
   const [warmup, setWarmup] = useState<WarmupStatus | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -90,13 +93,14 @@ export function MainWindow() {
 
   const refreshState = useCallback(async () => {
     try {
-      const [info, snap, lrt, oll, wu, clouds] = await Promise.all([
+      const [info, snap, lrt, oll, wu, clouds, hub] = await Promise.all([
         getDeviceAndProviders(),
         getSettingsSnapshot(),
         listModels("litert").catch(() => []),
         listModels("ollama").catch(() => []),
         getWarmupStatus().catch(() => null),
         listCloudProviderProfiles().catch(() => []),
+        getCanHubStatus().catch(() => null),
       ]);
       setDevice(info.device);
       setProviders(info.providers);
@@ -104,6 +108,7 @@ export function MainWindow() {
       setLitertModels(lrt);
       setOllamaModels(oll);
       setCloudProfiles(clouds);
+      setCanHubStatus(hub);
       if (wu) setWarmup(wu);
       setProviderId(snap.default_provider);
       setModelId(snap.default_model);
@@ -335,7 +340,24 @@ export function MainWindow() {
       addOpt(p.id, p.model, `${displayName} · ${p.model}`);
     }
   }
-  addOpt(providerId, modelId, `${providerId} · ${modelId}`);
+  if (canHubStatus?.available) {
+    const autoLabel = uiLang === "en" ? "CAN HUB · Auto Route" : "CAN HUB · 自动路由";
+    addOpt("can_hub", "can-hub-auto", autoLabel);
+    for (const item of canHubStatus.models) {
+      if (item.id !== "can-hub-auto") {
+        addOpt("can_hub", item.id, `CAN HUB · ${item.id}`);
+      }
+    }
+  }
+  const fallbackLabel =
+    providerId === "can_hub"
+      ? modelId === "can-hub-auto"
+        ? uiLang === "en"
+          ? "CAN HUB · Auto Route"
+          : "CAN HUB · 自动路由"
+        : `CAN HUB · ${modelId}`
+      : `${providerId} · ${modelId}`;
+  addOpt(providerId, modelId, fallbackLabel);
 
   const isMac =
     typeof navigator !== "undefined" &&

@@ -6,11 +6,13 @@ import {
   localizeRecommendedModel,
 } from "../i18n";
 import {
+  activateCanHubProvider,
   cancelModelDownload,
   clearAllHistory,
   deleteCloudProviderProfile,
   deleteHistoryItem,
   deleteModel,
+  getCanHubStatus,
   getLocalApiInfo,
   getRemoteCanConfig,
   getServiceModeInfo,
@@ -34,6 +36,7 @@ import {
 } from "../tauri";
 import type {
   AppSettingsSnapshot,
+  CanHubStatus,
   ConnectionStatus,
   DeviceCapabilities,
   HistoryRecord,
@@ -127,6 +130,10 @@ export function SettingsModal({
   const [remoteTesting, setRemoteTesting] = useState(false);
   const [remoteFeedback, setRemoteFeedback] = useState("");
   const [tailscalePeers, setTailscalePeers] = useState<TailscalePeer[]>([]);
+  const [canHub, setCanHub] = useState<CanHubStatus | null>(null);
+  const [canHubModel, setCanHubModel] = useState("can-hub-auto");
+  const [canHubBusy, setCanHubBusy] = useState(false);
+  const [canHubFeedback, setCanHubFeedback] = useState("");
 
   const s = getMessages(uiLang).settings;
   const modes = getTranslationModes(uiLang);
@@ -183,11 +190,24 @@ export function SettingsModal({
     }
   };
 
+  const reloadCanHub = async () => {
+    try {
+      const st = await getCanHubStatus();
+      setCanHub(st);
+      if (st.active && st.active_model) {
+        setCanHubModel(st.active_model);
+      }
+    } catch {
+      // ignore transient refresh error
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
     setShortcutMsg("");
     setCloudFeedback("");
+    setCanHubFeedback("");
   }, [open, initialTab]);
 
   useEffect(() => {
@@ -195,6 +215,7 @@ export function SettingsModal({
     void reloadModels();
     void reloadHistory(historyQuery);
     void reloadCloudProfiles();
+    void reloadCanHub();
     void getLocalApiInfo().then(setLocalApi).catch(() => {});
     void getServiceModeInfo().then(setServiceMode).catch(() => {});
     void listTailscalePeers().then(setTailscalePeers).catch(() => {});
@@ -648,12 +669,16 @@ export function SettingsModal({
                     <div className="cans-card" style={{ gap: 6 }}>
                       <div style={{ fontSize: 12 }}>
                         <strong>{s.providers.currentInUse}</strong>
-                        {currentCloud
-                          ? `${localizeCloudProviderName(currentCloud.id, currentCloud.name, uiLang)} (${currentCloud.model})`
-                          : s.providers.localEngineSummary(
-                              settings?.default_provider || "litert",
-                              settings?.default_model || "",
-                            )}
+                        {settings?.default_provider === "can_hub"
+                          ? uiLang === "en"
+                            ? `CAN HUB Gateway (${settings.default_model === "can-hub-auto" ? "Auto Route" : settings.default_model})`
+                            : `CAN HUB 网关 (${settings.default_model === "can-hub-auto" ? "自动路由" : settings.default_model})`
+                          : currentCloud
+                            ? `${localizeCloudProviderName(currentCloud.id, currentCloud.name, uiLang)} (${currentCloud.model})`
+                            : s.providers.localEngineSummary(
+                                settings?.default_provider || "litert",
+                                settings?.default_model || "",
+                              )}
                       </div>
                       <div
                         style={{
@@ -678,6 +703,136 @@ export function SettingsModal({
                           ))
                         )}
                       </div>
+                    </div>
+
+                    <div
+                      className="cans-card"
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                        padding: "10px 12px",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
+                            <span
+                              style={{
+                                width: 7,
+                                height: 7,
+                                borderRadius: "50%",
+                                flexShrink: 0,
+                                background: canHub?.available ? "#15803d" : "#a1a1aa",
+                              }}
+                            />
+                            <strong>
+                              {uiLang === "en" ? "CAN HUB Gateway API" : "CAN HUB 网关 API"}
+                            </strong>
+                            <span style={{ fontSize: 11, color: "var(--p-cans-muted)" }}>
+                              {uiLang === "en"
+                                ? "Unified local & cross-device AI"
+                                : "统一调用本机或跨设备 AI，无需填写密钥"}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 12, color: "var(--p-cans-muted)" }}>
+                            {canHub?.detail ||
+                              (uiLang === "en"
+                                ? "Detecting local CAN HUB..."
+                                : "正在检测本机 CAN HUB...")}
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                          {canHub?.available && canHub.models.length > 1 && (
+                            <select
+                              className="cans-select"
+                              style={{ fontSize: 12, padding: "4px 8px", maxWidth: 180 }}
+                              value={canHubModel}
+                              onChange={(e) => setCanHubModel(e.target.value)}
+                            >
+                              {canHub.models.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.id === "can-hub-auto"
+                                    ? uiLang === "en"
+                                      ? "Auto Route"
+                                      : "自动路由"
+                                    : m.id}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+
+                          {canHub?.active && canHub.active_model === canHubModel ? (
+                            <span
+                              style={{
+                                fontSize: 11,
+                                padding: "3px 8px",
+                                borderRadius: 6,
+                                background: "#15803d",
+                                color: "#fff",
+                              }}
+                            >
+                              {s.providers.activeBadge}
+                            </span>
+                          ) : canHub?.available ? (
+                            <button
+                              className="cans-btn primary"
+                              style={{ fontSize: 12, padding: "5px 10px" }}
+                              disabled={canHubBusy}
+                              onClick={async () => {
+                                setCanHubBusy(true);
+                                setCanHubFeedback("");
+                                try {
+                                  const st = await activateCanHubProvider(canHubModel);
+                                  setCanHub(st);
+                                  setDefaultProvider("can_hub");
+                                  setDefaultModel(st.active_model);
+                                  await reloadCloudProfiles();
+                                  await onRefresh();
+                                } catch (e) {
+                                  setCanHubFeedback(String(e));
+                                } finally {
+                                  setCanHubBusy(false);
+                                }
+                              }}
+                            >
+                              {canHubBusy
+                                ? uiLang === "en"
+                                  ? "Switching..."
+                                  : "切换中..."
+                                : uiLang === "en"
+                                  ? "Use CAN HUB"
+                                  : "一键启用"}
+                            </button>
+                          ) : (
+                            <button
+                              className="cans-btn"
+                              style={{ fontSize: 12, padding: "5px 10px" }}
+                              disabled={canHubBusy}
+                              onClick={async () => {
+                                setCanHubBusy(true);
+                                setCanHubFeedback("");
+                                await reloadCanHub();
+                                setCanHubBusy(false);
+                              }}
+                            >
+                              {uiLang === "en" ? "Retry" : "重新检测"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {canHubFeedback && (
+                        <div style={{ fontSize: 12, color: "#b91c1c" }}>{canHubFeedback}</div>
+                      )}
                     </div>
 
                     <div style={{ display: "flex", gap: 12, minHeight: 330 }}>

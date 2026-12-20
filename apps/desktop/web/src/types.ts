@@ -216,3 +216,12 @@ export interface RemoteCanTestResult {
   detail: string;
   models: ModelInfo[];
 }
+
+export interface CanHubStatus {
+  available: boolean;
+  active: boolean;
+  endpoint: string;
+  detail: string;
+  active_model: string;
+  models: ModelInfo[];
+}
