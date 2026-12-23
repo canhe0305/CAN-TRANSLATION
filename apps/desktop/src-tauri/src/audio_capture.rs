@@ -96,8 +96,7 @@ impl SpeechVad {
 
         if self.in_speech {
             let silence_ms = self.last_voice_at.elapsed().as_millis() as u64;
-            let soft_cut =
-                self.speech_buf.len() >= SOFT_MIN_SAMPLES && silence_ms >= SOFT_PAUSE_MS;
+            let soft_cut = self.speech_buf.len() >= SOFT_MIN_SAMPLES && silence_ms >= SOFT_PAUSE_MS;
             let silence_end = silence_ms >= SILENCE_CUT_MS;
             let hard_cut = self.speech_buf.len() >= MAX_UTTERANCE_SAMPLES;
 
@@ -301,7 +300,8 @@ mod macos_imp {
             stop: Arc::clone(&stop),
         });
         let ctx_ptr = Box::into_raw(ctx_box);
-        let handle = unsafe { can_macos_audio_start(is_mic, on_pcm_cb, on_err_cb, ctx_ptr as *mut c_void) };
+        let handle =
+            unsafe { can_macos_audio_start(is_mic, on_pcm_cb, on_err_cb, ctx_ptr as *mut c_void) };
         if handle.is_null() {
             unsafe { drop(Box::from_raw(ctx_ptr)) };
             return Err("无法启动 macOS 音频采集会话".to_string());
@@ -441,7 +441,8 @@ mod imp {
                 }
 
                 let frames = num_frames as usize;
-                let silent = (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data_ptr.is_null();
+                let silent =
+                    (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data_ptr.is_null();
 
                 let mono = if silent || frames == 0 {
                     vec![0.0f32; frames]

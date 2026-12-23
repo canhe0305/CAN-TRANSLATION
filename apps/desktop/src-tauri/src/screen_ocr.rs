@@ -58,7 +58,7 @@ impl RawScreenCapture {
             let src_row = (y * step) as usize * src_stride;
             for x in 0..pw {
                 let idx = src_row + (x * step * 4) as usize;
-                bmp.push(self.bgra[idx]);     // B
+                bmp.push(self.bgra[idx]); // B
                 bmp.push(self.bgra[idx + 1]); // G
                 bmp.push(self.bgra[idx + 2]); // R
             }
@@ -297,7 +297,8 @@ mod imp {
             }
 
             let old_obj = SelectObject(mem_dc, hbmp.into());
-            let blt_ok = BitBlt(mem_dc, 0, 0, width, height, Some(screen_dc), 0, 0, SRCCOPY).is_ok();
+            let blt_ok =
+                BitBlt(mem_dc, 0, 0, width, height, Some(screen_dc), 0, 0, SRCCOPY).is_ok();
 
             let mut bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -367,8 +368,9 @@ mod imp {
         )
         .map_err(|e| format!("创建 WinRT 位图失败：{e}"))?;
 
-        let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-            .map_err(|e| format!("初始化 Windows 离线 OCR 引擎失败（请确保系统已安装语言包）：{e}"))?;
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
+            format!("初始化 Windows 离线 OCR 引擎失败（请确保系统已安装语言包）：{e}")
+        })?;
 
         let async_op = engine
             .RecognizeAsync(&bitmap)
