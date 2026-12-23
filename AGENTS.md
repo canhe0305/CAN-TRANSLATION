@@ -138,3 +138,14 @@ cd apps/desktop/src-tauri; cargo build --release --features custom-protocol
 # Trigger GitHub Actions Release (Win Setup .exe + Win Portable .zip + macOS arm64/x64 .dmg)
 git tag v0.x.y; git push origin v0.x.y
 ```
+
+---
+
+## 6. Local Dependencies & Shared Caches
+
+- **Workspace index**: See [../AGENTS.md](../AGENTS.md).
+- **Rust build caches**: Workspace CLI/libs build in `target/`; desktop app builds in `apps/desktop/src-tauri/target/`. Both carry `.metadata_never_index` (do not delete or run `cargo clean`). Duplicate explicit `aarch64-apple-darwin` target folders were removed; use the host default target on Apple Silicon.
+- **Global compiler cache**: `~/.cargo/config.toml` enables `sccache` (`~/Library/Caches/Mozilla.sccache`, `20 GiB` LRU cap) and `[profile.dev]` (`debug = "line-tables-only"`, `[profile.dev.package."*"] debug = false`). In sandboxed shells where `sccache` returns `Operation not permitted`, prefix commands with `RUSTC_WRAPPER=""`. Cargo registry lives in `~/.cargo/registry`.
+- **Frontend dependencies**: `npm` under `apps/desktop/web/node_modules/`.
+- **Cross-repo consumer**: `../CAN-RELATE/runtime/crates/can-contracts` path-depends on `crates/can-protocol`.
+- **Bundle cleanup**: After installing `/Applications/CAN TRANSLATE.app` (`can-translate`, `cantranslate`, `icon.icns`, `liblitert-lm.dylib`, `README.txt`), remove staged `.app` bundles inside `apps/desktop/src-tauri/target/.../bundle/macos/` to avoid duplicate Spotlight/LaunchServices entries.
